@@ -504,7 +504,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       ?.ctx?.tools
     if (scoped?.restrict === undefined) return
     try {
-      const deny = ctx.tools.schemas().map(schema => schema.name)
+      const deny = ctx.tools.getAll().map(tool => tool.name)
       if (deny.length === 0) return
       reviewerRestrictions.set(id, scoped.restrict({ deny }))
     } catch (error) {

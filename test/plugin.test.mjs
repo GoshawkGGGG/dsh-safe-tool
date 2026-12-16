@@ -334,7 +334,7 @@ async function bootstrap(t, { home }) {
   const tools = {
     get: (name) => (name === 'bash' ? { description: 'Run commands in a bash shell' } : undefined),
     // Every global tool the reviewer child must not see.
-    schemas: () => [{ name: 'bash' }, { name: 'write' }, { name: 'read' }],
+    getAll: () => [{ name: 'bash' }, { name: 'write' }, { name: 'read' }],
     guards: [],
     guard(guard) {
       tools.guards.push(guard)

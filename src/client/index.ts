@@ -31,6 +31,11 @@ import { LOCALE_NAMESPACE, UI_DICTIONARIES } from './locale.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+// Loads the Cordis `Events` declaration for `settings/document-updated`; the
+// forwarded-event key union of `ctx.remote.$on` is the intersection of that
+// interface with the forward allowlist, so without this import the key is not
+// in the union and the subscription below fails to compile.
+import type {} from '@deepseek-ai/dsh-settings/types'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
