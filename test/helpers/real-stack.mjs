@@ -47,6 +47,7 @@ export function fakeAgent(id, cwd) {
     id,
     session: { id, header: { id, cwd } },
     options: { provider: 'ai', model: 'glm-5.3-flash' },
+    model: { current: () => undefined },
   }
 }
 

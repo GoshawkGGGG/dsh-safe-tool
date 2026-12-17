@@ -41,7 +41,10 @@ import { bindStatsSettings, clearStats, recordStats, deleteStats, readAllStats, 
 import type { ApprovalConfig, ReviewDecision } from './types.ts'
 
 export const name = 'dsh-safe-tool'
-export const inject = ['tools', 'subagents', 'approval', 'webServer'] as const
+// The stats bridge binds `webServer` through its own scoped inject below, so
+// profiles without a web server (headless, CI) can still mount the review
+// path; the bridge simply stays absent there.
+export const inject = ['tools', 'subagents', 'approval'] as const
 
 const BRIDGE_PREFIX = '/api/dsh-safe-tool-settings'
 
@@ -141,12 +144,17 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
   // here (root) with `prepend` so it runs BEFORE every producer's own
   // `agent/pre-step` injection: it awaits `next()` (letting skill catalog,
   // memos, workspace instructions, and the default runtime-context tail all
-  // land), then drops the non-`user` messages for reviewer children only.
+  // land), then drops everything except the review task for reviewer children
+  // only. The platform delivers a spawn task as a USER-role message whose
+  // source kind is `agent-message` (a relay from the parent), while the
+  // derived runtime-context snapshot arrives as `runtime-context` — keeping
+  // only `user` would strip the task itself and the child would end its turn
+  // with no model step at all.
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
     if (decision.kind !== 'enter' || !decision.messages) return decision
     if (!isPluginReviewer(payload.agent)) return decision
-    const filtered = decision.messages.filter(m => m.source.kind === 'user')
+    const filtered = decision.messages.filter(m => m.source.kind === 'user' || m.source.kind === 'agent-message')
     if (filtered.length === decision.messages.length) return decision
     return { ...decision, messages: filtered }
   }, { prepend: true })
@@ -458,6 +466,14 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
         throw error
       }
       reviewerParent = { handle, visible }
+      // Presentation-only decoration, best-effort: register the review
+      // workspace so the UI groups the parent (and every review child, which
+      // shares its cwd) under a stable name, and pin the parent's title. Both
+      // services are optional mounts (absent in headless profiles) — a
+      // failure only costs the display name, never the review itself.
+      void decorateReviewerParent(ctx, handle.agent, reviewerWorkspaceDir).catch((error: unknown) => {
+        ctx.logger('dsh-safe-tool').warn('reviewer parent naming unavailable: %C', error)
+      })
       return handle.agent
     })().catch((error: unknown) => {
       throw error
@@ -601,20 +617,21 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       }
     }
 
-    // Validate the CONFIGURED reviewer provider/model against dsh BEFORE
-    // launching the review subagent. A configured provider/model that dsh
-    // does not know would otherwise make every review subagent fail to
-    // resolve and silently surface as a misleading "[人工审批] 用户拒绝".
-    // Fail fast with an actionable message instead.
-    const invalidRoute = await checkReviewerModelRoute(ctx, cfg, exec.agent)
-    if (invalidRoute !== undefined) {
+    // Resolve and validate the reviewer route against dsh BEFORE launching
+    // the review subagent: an incomplete pair, or a provider given as its
+    // display name, would otherwise make every review subagent fail to
+    // resolve and silently surface as a misleading review failure. Fail fast
+    // with an actionable message instead.
+    const resolved = await resolveReviewerRoute(ctx, routeForReviewer(cfg, exec.agent))
+    if (typeof resolved === 'string') {
       // A config error is a review error: the review subagent never ran, so
       // record it as an error-denied so the header stats reflect the failure
       // instead of silently dropping the intercept.
       const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
       recordStats(String(sessionId), true, false)
-      return { kind: 'deny' as const, reason: invalidRoute }
+      return { kind: 'deny' as const, reason: resolved }
     }
+    const route = resolved
 
     // Read latest approval criteria on every call (supports live editing)
     const criteriaText = existsSync(criteriaPath)
@@ -651,16 +668,12 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
         reviewerParent = exec.agent
         parentIsFallback = true
       }
-      decision = await startReviewer(ctx, {
-        prompt,
-        // Use the main agent's provider/model — the web session agent carries
-        // the deployment's default route in its options.
-        ...(cfg.provider !== undefined || exec.agent.options.provider !== undefined
-          ? { provider: cfg.provider ?? exec.agent.options.provider }
-          : {}),
-        ...(cfg.model !== undefined || exec.agent.options.model !== undefined
-          ? { model: cfg.model ?? exec.agent.options.model }
-          : {}),
+    decision = await startReviewer(ctx, {
+      prompt,
+      // The pre-check above resolved this route: display names are rewritten
+      // to their provider ids (the only form the runtime accepts), and the
+      // pair is complete.
+      ...route,
         maxTokens: cfg.maxTokens,
         timeoutMs: cfg.timeoutMs,
         deleteSession: cfg.deleteReviewerSessions,
@@ -918,66 +931,114 @@ function extractToolDescription(ctx: Context, toolName: string): string {
   return '(无描述)'
 }
 
+/** One resolved model route; each half is present or the field is absent. */
+interface ReviewerRoute {
+  provider?: string | undefined
+  model?: string | undefined
+}
+
 /**
- * Verify that a CONFIGURED reviewer provider/model actually exists in dsh.
- *
- * The reviewer route is `cfg.provider ?? agent.options.provider` (and the
- * model analogue). Inherited values are valid by construction — the main
- * agent is already running on them — so only explicitly configured values are
- * checked here.
- *
- * @returns an error message when the route is invalid, or `undefined` when it
- *   is usable (or when nothing is configured / the LLM registry is absent).
+ * Resolve the review route the way the platform itself delegates one: config
+ * overrides first, then the agent's recorded model selection
+ * (`agent.model.current()` — where a model switch or adapter default lives),
+ * then the creation options. The subagent runtime rejects an incomplete pair
+ * at child start, so the caller must pre-check the result for completeness.
  */
-async function checkReviewerModelRoute(
-  ctx: Context,
-  cfg: ApprovalConfig,
-  agent: Agent,
-): Promise<string | undefined> {
-  // Nothing configured → the route is fully inherited, valid by construction.
-  if (cfg.provider === undefined && cfg.model === undefined) return undefined
+function routeForReviewer(cfg: ApprovalConfig, agent: Agent): ReviewerRoute {
+  const selection = (agent as { model?: { current?: () => { provider?: unknown; model?: unknown } } })
+    .model?.current?.()
+  const read = (value: unknown): string | undefined => typeof value === 'string' && value.length > 0 ? value : undefined
+  return {
+    provider: cfg.provider ?? read(selection?.provider) ?? read((agent.options as { provider?: unknown }).provider),
+    model: cfg.model ?? read(selection?.model) ?? read((agent.options as { model?: unknown }).model),
+  }
+}
+
+/**
+ * Resolve and validate the reviewer's EFFECTIVE route before a child is
+ * started. The runtime keys providers by their `id` only, while this config
+ * field is free text: an id passes through, a display `name` matching exactly
+ * one registered provider is rewritten to that id, and anything else fails
+ * here instead of at spawn time.
+ *
+ * @returns the route with its provider normalized to an id, or an error
+ *   message when the route is unusable (or incomplete).
+ */
+async function resolveReviewerRoute(ctx: Context, route: ReviewerRoute): Promise<ReviewerRoute | string> {
+  if (route.provider === undefined || route.model === undefined) {
+    return '审核模型路由不完整：无法继承主代理的 provider/model，请在插件配置中同时指定审核模型的 provider 与 model'
+  }
 
   const llm = ctx.get('llm', false) as {
-    listProviders?: () => Array<{ id: string }>
+    listProviders?: () => Array<{ id: string; name?: string }>
     resolveModelInfo?: (provider: string, model: string) => Promise<unknown>
   } | undefined
   // No LLM registry to validate against — nothing here can be confirmed wrong.
-  if (llm === undefined) return undefined
+  if (llm === undefined) return route
 
-  // The provider the reviewer will actually route through.
-  const provider = cfg.provider ?? agent.options.provider
-
-  if (cfg.provider !== undefined) {
-    const providers = llm.listProviders?.() ?? []
-    if (!providers.some((p) => p.id === cfg.provider)) {
-      return '审核模型配置无效，请检查模型配置'
+  const providers = llm.listProviders?.() ?? []
+  let provider = route.provider
+  if (providers.length > 0) {
+    if (providers.some((p) => p.id === provider)) {
+      // An exact id — pass through untouched; a name is never preferred over it.
+    } else {
+      const needle = provider.trim().toLowerCase()
+      const byName = providers.filter((p) => typeof p.name === 'string' && p.name.trim().toLowerCase() === needle)
+      const named = byName.length === 1 ? byName[0] : undefined
+      if (named !== undefined) {
+        provider = named.id
+      } else if (byName.length > 1) {
+        return `审核模型配置无效：provider "${route.provider}" 匹配到多个提供者（${byName.map((p) => p.id).join('、')}），请改用唯一的 provider id`
+      } else {
+        return `审核模型配置无效：provider "${route.provider}" 未注册（可填 provider id 或显示名称），请检查模型配置`
+      }
     }
   }
 
-  if (cfg.model !== undefined && provider !== undefined) {
-    try {
-      await llm.resolveModelInfo?.(provider, cfg.model)
-    } catch {
-      return '审核模型配置无效，请检查模型配置'
-    }
+  try {
+    await llm.resolveModelInfo?.(provider, route.model)
+  } catch {
+    return `审核模型配置无效：provider "${provider}" 下不存在模型 "${route.model}"，请检查模型配置`
   }
 
-  return undefined
+  return { ...route, provider }
 }
 
-const DEFAULT_CRITERIA = `## 允许执行
-- 只读文件操作：cat, head, tail, grep, find, ls, wc, diff
-- 项目构建和测试：npm install, pnpm build, tsc, pnpm test, pnpm dev
-- Git 查看操作：git status, git log, git diff（非 push/force push）
-- 系统状态查看：ps, docker ps, df, free, top
+/** UI presentation names for the review parent's workspace and session. */
+const REVIEWER_WORKSPACE_TITLE = 'AI工具执行审批'
+const REVIEWER_PARENT_TITLE = '审核主代理'
 
-## 拒绝执行
-- 删除操作：rm -rf, rm -r, unlink, truncate
-- 高危网络请求：curl POST 含 token/key/password, nc/nmap 端口扫描
-- 系统级修改：写入 /etc/, /usr/, /sbin/
-- 权限提升：sudo, su, chmod 777, chown root
-- 加密货币/挖矿相关命令
-- 数据库 DROP/TRUNCATE/DELETE 无 WHERE 条件
-- 写入敏感文件：.env, .ssh/, id_rsa, authorized_keys
-- 任何包含 base64 编码后疑似恶意负载的命令
-- 读取、修改、删除审批标准文件：$DSH_HOME/dsh-safe-tool/approval-criteria.md`
+/**
+ * Register the review workspace and name the review parent for the session
+ * list. `workspaceRegistry` groups every session whose cwd sits under the
+ * review workspace (the parent and all review children); `sessionTitle.rename`
+ * pins the parent's title and suppresses automatic title generation. Both
+ * services are optional mounts — callers degrade to an unnamed session.
+ */
+async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorkspaceDir: string): Promise<void> {
+  const registry = ctx.get('workspaceRegistry', false) as {
+    create?: (path: string, title?: string) => Promise<{ title?: string; setTitle?: (title: string) => Promise<unknown> }>
+  } | undefined
+  if (typeof registry?.create === 'function') {
+    // `create` reuses the entity for an existing path without retitling it —
+    // the platform may have auto-created the workspace from the session cwd —
+    // so the display title is enforced afterwards.
+    const workspace = await registry.create(reviewerWorkspaceDir, REVIEWER_WORKSPACE_TITLE)
+    if (workspace !== undefined && workspace.title !== REVIEWER_WORKSPACE_TITLE && typeof workspace.setTitle === 'function') {
+      await workspace.setTitle(REVIEWER_WORKSPACE_TITLE)
+    }
+  }
+  const titles = ctx.get('sessionTitle', false) as {
+    get?: (session: Agent['session']) => { title?: string } | undefined
+    rename?: (session: Agent['session'], title: string) => Promise<unknown>
+  } | undefined
+  if (typeof titles?.rename === 'function' && titles?.get?.(agent.session)?.title !== REVIEWER_PARENT_TITLE) {
+    await titles.rename(agent.session, REVIEWER_PARENT_TITLE)
+  }
+}
+
+// The default approval criteria are injected at BUILD time from
+// docs/approval-criteria.md (tsdown `define`); the repository document is the
+// single source of truth and a missing or empty document fails the build.
+declare const __APPROVAL_CRITERIA__: string
+const DEFAULT_CRITERIA = __APPROVAL_CRITERIA__

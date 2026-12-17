@@ -1,6 +1,6 @@
 {
   "name": "dsh-safe-tool",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.1-beta.3",
   "description": "AI-powered command approval plugin for DeepSeek Harness - intercepts tool calls and routes them through a read-only review subagent",
   "engines": {
     "dsh": ">=0.3.0-rc.2 <0.4.0"

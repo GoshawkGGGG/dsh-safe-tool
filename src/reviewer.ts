@@ -322,10 +322,14 @@ export async function startReviewer(
       // framework provided one.
       const fromContent = extractDecision(result)
       if (fromContent.fallback !== true) return fromContent
-      const detail = typeof result.diagnostic === 'string' && result.diagnostic.length > 0
-        ? result.diagnostic.slice(0, 80)
-        : '模型未交付结构化结果，且输出无可解析决策'
-      return { approve: false, reason: `审核服务异常：${detail}` }
+      // An unparseable review is a review-SERVICE failure, not an AI verdict:
+      // flag it as a fallback so it routes to human approval and is never
+      // cached (a cached denial would replay for 60s without asking anyone).
+      return {
+        approve: false,
+        fallback: true,
+        reason: `审核服务异常：${describeFailedReview(result)}`,
+      }
     }
     const settled = extractDecision(result)
     if (settled.fallback !== true) return settled
@@ -353,6 +357,9 @@ export async function startReviewer(
     }
     return {
       approve: false,
+      // A child that never started produced no verdict either — same rule as
+      // the failed-run branch above: fall back to the human, never cache.
+      fallback: true,
       reason: `审核服务异常：${String(error).slice(0, 100)}`,
     }
   } finally {
@@ -388,6 +395,26 @@ export async function startReviewer(
       await removeReviewerSession(ctx, { id: String(childId), cwd: childCwd })
     }
   }
+}
+
+/**
+ * Describe a failed review run so the fallback reason names the real shape:
+ * an empty output with no diagnostic means the child never produced anything
+ * readable (start-time or first-request failure), while text-bearing output
+ * means the model answered outside the structured channel.
+ */
+function describeFailedReview(result: {
+  stopReason?: string
+  diagnostic?: unknown
+  output?: readonly ContentBlock[]
+}): string {
+  const detail = typeof result.diagnostic === 'string' && result.diagnostic.length > 0
+    ? result.diagnostic.slice(0, 80)
+    : undefined
+  const output = Array.isArray(result.output) ? result.output : []
+  const text = collectDecisionText(result.output)
+  const shape = `stopReason=${result.stopReason ?? '未知'}, 输出=${output.length} 块${text.length > 0 ? `（首 ${Math.min(text.length, 40)} 字：${text.slice(0, 40)}）` : '（空）'}`
+  return detail !== undefined ? `${detail}；${shape}` : `模型未交付结构化结果，且输出无可解析决策；${shape}`
 }
 
 /**

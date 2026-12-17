@@ -28,6 +28,7 @@ const BUNDLE = new URL('../lib/index.js', import.meta.url).href
 const BUNDLE_PATH = fileURLToPath(new URL('../lib/index.js', import.meta.url))
 requireBuiltArtifact(new URL('../lib/index.js', import.meta.url), 'lib/index.js')
 const CLIENT = new URL('../lib/client.js', import.meta.url)
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 requireBuiltArtifact(new URL('../lib/client.js', import.meta.url), 'lib/client.js')
 
 // ─── Fakes ──────────────────────────────────────────────────────
@@ -222,6 +223,7 @@ function fakeAgent(id, cwd, extra = {}) {
     id,
     session: { id, header: { id, cwd } },
     options: { provider: 'ai', model: 'glm-5.3-flash' },
+    model: { current: () => undefined },
     ...extra,
   }
 }
@@ -230,7 +232,7 @@ function fakeAgent(id, cwd, extra = {}) {
  * Bootstrap one plugin instance in a temp DSH_HOME. Returns the ctx, the
  * pre-execute invoker, the fake web server, and every recorded fake call.
  */
-async function bootstrap(t, { home }) {
+async function bootstrap(t, { home, config: configOverrides = {} }) {
   const oldHome = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {
@@ -385,7 +387,7 @@ async function bootstrap(t, { home }) {
     // in its own settings namespace).
     sessions: {},
   }
-  apply(ctx, structuredClone(config))
+  apply(ctx, structuredClone({ ...config, ...configOverrides }))
   await ctx.settle()
   return { ctx, calls, config, settings, REVIEWER_WORKSPACE }
 }
@@ -437,7 +439,9 @@ test('the shipped artifact loads with no node_modules present (deployment shape)
   const loaded = await import(pathToFileURL(join(dir, 'lib', 'index.js')).href)
   assert.equal(loaded.name, 'dsh-safe-tool')
   assert.equal(typeof loaded.apply, 'function')
-  assert.deepEqual([...loaded.inject], ['tools', 'subagents', 'approval', 'webServer'])
+  // webServer binds lazily through its own scoped inject, so headless/CI
+  // profiles without a web server can mount the review path.
+  assert.deepEqual([...loaded.inject], ['tools', 'subagents', 'approval'])
   assert.ok(loaded.Config !== undefined, 'Config is exported')
 })
 
@@ -445,7 +449,7 @@ test('bundle exports the host plugin form (apply/name/inject/Config)', async () 
   const mod = await import(BUNDLE)
   assert.equal(mod.name, 'dsh-safe-tool')
   assert.equal(typeof mod.apply, 'function')
-  assert.deepEqual([...mod.inject], ['tools', 'subagents', 'approval', 'webServer'])
+  assert.deepEqual([...mod.inject], ['tools', 'subagents', 'approval'])
   assert.ok(mod.Config, 'Config schema exported')
 })
 
@@ -462,12 +466,44 @@ test('apply registers pre-execute, pre-step, session/disposed and bridge routes'
   }
 })
 
-test('criteria file is auto-created under $DSH_HOME', async (t) => {
+test('criteria file is auto-created from docs/approval-criteria.md under $DSH_HOME', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-'))
   await bootstrap(t, { home })
   const criteria = join(home, 'dsh-safe-tool', 'approval-criteria.md')
   assert.ok(existsSync(criteria), 'criteria file created')
-  assert.match(readFileSync(criteria, 'utf8'), /允许执行/)
+  // The released default IS the repository document: the build inlines it and
+  // must have shipped the whole file, not a hard-coded copy.
+  const doc = readFileSync(join(REPO_ROOT, 'docs', 'approval-criteria.md'), 'utf8')
+  const released = readFileSync(criteria, 'utf8')
+  assert.equal(released, doc, 'released criteria byte-equal the repository document')
+  // The bundle carries the document, not a separate hard-coded copy.
+  const bundle = readFileSync(BUNDLE_PATH, 'utf8')
+  assert.ok(bundle.includes('安全红线'), 'the build inlined the approval-criteria document')
+})
+
+test('the reviewer parent is grouped and named in the UI registries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-deco-'))
+  const { ctx, REVIEWER_WORKSPACE } = await bootstrap(t, { home })
+  const created = []
+  const renamed = []
+  ctx.services.set('workspaceRegistry', { create: async (path, title) => { created.push([path, title]) } })
+  ctx.services.set('sessionTitle', { get: () => undefined, rename: async (session, title) => { renamed.push([String(session.id), title]) } })
+  await preExecute(ctx, makeExec(fakeAgent('sess-deco', '/workspaces/main'), 'bash', { command: 'echo 1' }))
+
+  assert.deepEqual(created, [[REVIEWER_WORKSPACE, 'AI工具执行审批']], 'the review workspace is registered under its group name')
+  assert.equal(renamed.length, 1, 'the parent title is pinned once per creation')
+  assert.equal(renamed[0][1], '审核主代理')
+})
+
+test('an already-correct parent title is not re-appended', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-deco2-'))
+  const { ctx } = await bootstrap(t, { home })
+  const renamed = []
+  ctx.services.set('workspaceRegistry', { create: async () => {} })
+  ctx.services.set('sessionTitle', { get: () => ({ title: '审核主代理' }), rename: async (session, title) => { renamed.push(title) } })
+  await preExecute(ctx, makeExec(fakeAgent('sess-deco2', '/workspaces/main'), 'bash', { command: 'echo 1' }))
+
+  assert.equal(renamed.length, 0, 'rename skipped when the title already matches')
 })
 
 // ─── Pre-execute flow ───────────────────────────────────────────
@@ -732,7 +768,10 @@ test('every terminal stop reason maps to the 0.1.x outcome', async (t) => {
   // is consulted first and a complete decision (structured or parsed text) wins
   // over the classification.
   const cases = [
-    { stopReason: 'error', result: { output: [], diagnostic: 'provider 500' }, expect: 'deny', matches: /审核服务异常.*provider 500/ },
+    // A failed run is a review-SERVICE failure, not an AI verdict: it falls
+    // back to human approval and is never cached (a cached denial would
+    // replay for 60s without asking anyone).
+    { stopReason: 'error', result: { output: [], diagnostic: 'provider 500' }, expect: 'human', matches: /provider 500/ },
     // Content first: a delivered structured decision is adopted even under an
     // 'error' classification (the child delivered its verdict, then failed).
     { stopReason: 'error', result: { output: [], structured: { approve: true, reason: '看起来没问题' } }, expect: 'allow', matches: null },
@@ -747,9 +786,9 @@ test('every terminal stop reason maps to the 0.1.x outcome', async (t) => {
       expect: 'allow',
       matches: null,
     },
-    // Text-only completion whose text yields no decision: fail closed with a
-    // truthful message — never the old, misleading "模型或传输失败".
-    { stopReason: 'error', result: { output: [{ type: 'text', text: '我觉得没问题' }] }, expect: 'deny', matches: /模型未交付结构化结果/ },
+    // Text-only completion whose text yields no decision: same service-failure
+    // rule — human approval with the truthful shape, never a cached denial.
+    { stopReason: 'error', result: { output: [{ type: 'text', text: '我觉得没问题' }] }, expect: 'human', matches: /模型未交付结构化结果/ },
     { stopReason: 'completed', result: { output: [], structured: { approve: true, reason: '只读操作' } }, expect: 'allow', matches: null },
     { stopReason: 'max-tokens', result: { output: [], structured: { approve: false, reason: '输出被截断' } }, expect: 'deny', matches: /输出被截断/ },
     { stopReason: 'max-tokens', result: { output: [], diagnostic: 'hit ceiling' }, expect: 'human', matches: null },
@@ -879,13 +918,17 @@ test('list-presets filters broken presets', async (t) => {
 
 // ─── agent/pre-step context filter ──────────────────────────────
 
-test('pre-step strips non-user context for reviewer children only', async (t) => {
+test('pre-step strips non-task context for reviewer children only', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-'))
   const { ctx, REVIEWER_WORKSPACE } = await bootstrap(t, { home })
   const [preStep] = ctx.listeners('agent/pre-step')
   const messages = [
     { role: 'user', source: { kind: 'user' }, content: [] },
+    // The platform delivers a spawn task as a relay agent-message (rc.2):
+    // stripping it would leave the child with an empty turn and no model step.
+    { role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: 'p-rev' }, content: [] },
     { role: 'system', source: { kind: 'system-prompt' }, content: [] },
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot', sections: [] }, content: [] },
     { role: 'assistant', source: { kind: 'model', attemptId: 1 }, content: [] },
   ]
   const next = async () => ({ kind: 'enter', messages })
@@ -895,16 +938,16 @@ test('pre-step strips non-user context for reviewer children only', async (t) =>
   const reviewerChild = reviewerAgent('c1', REVIEWER_WORKSPACE)
   reviewerChild.session.header.parentSession = 'p-rev'
   const forReviewer = await preStep.handler({ agent: reviewerChild }, next)
-  assert.equal(forReviewer.messages.length, 1, 'reviewer child keeps only user messages')
-  assert.equal(forReviewer.messages[0].source.kind, 'user')
+  assert.equal(forReviewer.messages.length, 2, 'reviewer child keeps the user task and the relayed spawn task')
+  assert.deepEqual(forReviewer.messages.map(m => m.source.kind), ['user', 'agent-message'])
 
   // A user session that happens to sit in the same directory is untouched.
   const bystander = fakeAgent('m2', REVIEWER_WORKSPACE)
   const forBystander = await preStep.handler({ agent: bystander }, next)
-  assert.equal(forBystander.messages.length, 3, 'an unrelated session in that directory keeps every message')
+  assert.equal(forBystander.messages.length, 5, 'an unrelated session in that directory keeps every message')
 
   const forMain = await preStep.handler({ agent: fakeAgent('m1', '/workspaces/main') }, next)
-  assert.equal(forMain.messages.length, 3, 'main agent keeps every message')
+  assert.equal(forMain.messages.length, 5, 'main agent keeps every message')
 })
 
 // ─── Artifact cleanup ───────────────────────────────────────────
@@ -1073,4 +1116,130 @@ test('the human-approval fallback carries the tool callId (the popup needs it)',
   // back and the platform answers 'unavailable' instantly — no popup at all.
   assert.equal(calls.approvalRequests[0].callId, 'call-abc-123', 'the prompt must link to its tool call')
   assert.match(verdict.reason, /无可用的人工审批应答者/)
+})
+
+test('empty model config inherits the recorded selection before creation options', async (t) => {
+  // dsh 0.3.0-rc.2 requires a COMPLETE provider/model pair at child start and
+  // delegates from the agent's recorded selection (`model.current()`) — the
+  // creation options alone no longer carry the route. The plugin must read the
+  // same sources in the same order, or every empty-config review dies with
+  // MODEL_UNAVAILABLE inside the spawn.
+  const home = mkdtempSync(join(tmpdir(), 'dshst-route-'))
+  const { ctx, calls } = await bootstrap(t, { home })
+  const agent = fakeAgent('sess-route', '/workspaces/main', {
+    options: {},
+    model: { current: () => ({ provider: 'rec-provider', model: 'rec-model' }) },
+  })
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  assert.equal(calls.startActivation.length, 1, 'the review spawned')
+  const spec = calls.startActivation[0]
+  assert.equal(spec.agentOptions.provider, 'rec-provider', 'provider inherited from the recorded selection')
+  assert.equal(spec.agentOptions.model, 'rec-model', 'model inherited from the recorded selection')
+})
+
+test('an incomplete route fails fast with an actionable message and never spawns', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-route-bad-'))
+  const { ctx, calls } = await bootstrap(t, { home })
+  const agent = fakeAgent('sess-noroute', '/workspaces/main', {
+    options: {},
+    model: { current: () => undefined },
+  })
+  const verdict = await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  assert.equal(verdict.kind, 'deny', 'an unresolvable route denies the call')
+  assert.match(verdict.reason, /审核模型路由不完整/, 'the message names the missing half and the remedy')
+  assert.equal(calls.startActivation.length, 0, 'no child is spawned on an incomplete route')
+  assert.equal(calls.approvalRequests.length, 0, 'a config error is not a review fallback')
+})
+
+test('a failed review falls back to the human and is never cached as an AI denial', async (t) => {
+  // The reported regression: a review failure carried no fallback flag, so the
+  // plugin cached it as a settled AI denial and replayed it with the
+  // [AI审批缓存] label on the next identical call — blocking a call a
+  // recovered service or the human might approve.
+  const home = mkdtempSync(join(tmpdir(), 'dshst-errcache-'))
+  const { ctx, calls } = await bootstrap(t, { home })
+  const subagents = ctx.services.get('subagents')
+  subagents.nextResult = { output: [], stopReason: 'error' }
+  const agent = fakeAgent('sess-err', '/workspaces/main')
+  const exec = () => makeExec(agent, 'bash', { command: 'echo 1' })
+
+  // The human channel is down for the first call: a rejected or absent
+  // answerer is NOT a decision, so nothing from this call may be cached.
+  const offline = Promise.reject(new Error('answerer offline'))
+  offline.catch(() => {}) // detach the eager rejection from the test process
+  ctx.services.get('approval').nextOutcome = offline
+  const first = await preExecute(ctx, exec())
+  assert.equal(first.kind, 'deny')
+  assert.equal(calls.approvalRequests.length, 1, 'the failure asked the human instead of pretending an AI denial')
+  assert.match(first.reason, /审批服务异常/, 'the denial names the unreachable human channel')
+
+  // The service recovers; the identical retry must reach it again.
+  delete ctx.services.get('approval').nextOutcome
+  subagents.nextResult = { output: [], structured: { approve: true, reason: '恢复了' }, stopReason: 'completed' }
+  const second = await preExecute(ctx, exec())
+  assert.equal(calls.startActivation.length, 2, 'the retry spawned a fresh review instead of replaying a cache entry')
+  assert.equal(second.kind, 'allow', 'the recovered review decided on its own merits')
+})
+
+test('provider config accepts the display name and rewrites it to the runtime id', async (t) => {
+  // The runtime keys providers by id only; the config field is free text, so a
+  // display name must resolve to its id before the child starts.
+  const home = mkdtempSync(join(tmpdir(), 'dshst-pname-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { provider: '智谱', model: 'glm-4.7', timeoutMs: 50, humanTimeoutMs: 50, maxTokens: 100 } })
+  ctx.services.set('llm', {
+    listProviders: () => [{ id: 'zhipu', name: '智谱' }, { id: 'openai', name: 'OpenAI' }],
+    resolveModelInfo: async (provider, model) => ({ provider, model }),
+  })
+  await preExecute(ctx, makeExec(fakeAgent('sess-pname', '/w'), 'bash', { command: 'echo 1' }))
+
+  assert.equal(calls.startActivation.length, 1, 'the review spawned')
+  const spec = calls.startActivation[0]
+  assert.equal(spec.agentOptions.provider, 'zhipu', 'display name rewritten to the runtime id')
+  assert.equal(spec.agentOptions.model, 'glm-4.7')
+})
+
+test('provider config by id passes through and wins over a same-named provider', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-pid-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { provider: 'alpha', model: 'm1', timeoutMs: 50, humanTimeoutMs: 50, maxTokens: 100 } })
+  ctx.services.set('llm', {
+    // 'alpha' is an id whose NAME is another id — the id match must win.
+    listProviders: () => [{ id: 'alpha', name: 'beta' }, { id: 'beta', name: 'Alpha' }],
+    resolveModelInfo: async (provider, model) => ({ provider, model }),
+  })
+  await preExecute(ctx, makeExec(fakeAgent('sess-pid', '/w'), 'bash', { command: 'echo 1' }))
+
+  const spec = calls.startActivation[0]
+  assert.equal(spec.agentOptions.provider, 'alpha', 'an exact id is never rewritten')
+})
+
+test('an ambiguous display name fails fast naming the colliding ids', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-pamb-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { provider: '同名', model: 'm1', timeoutMs: 50, humanTimeoutMs: 50, maxTokens: 100 } })
+  ctx.services.set('llm', {
+    listProviders: () => [{ id: 'one', name: '同名' }, { id: 'two', name: '同名' }],
+    resolveModelInfo: async (provider, model) => ({ provider, model }),
+  })
+  const verdict = await preExecute(ctx, makeExec(fakeAgent('sess-pamb', '/w'), 'bash', { command: 'echo 1' }))
+
+  assert.equal(verdict.kind, 'deny')
+  assert.match(verdict.reason, /匹配到多个提供者/)
+  assert.match(verdict.reason, /one、two/)
+  assert.equal(calls.startActivation.length, 0, 'no child spawns on an ambiguous name')
+})
+
+test('an unregistered provider fails fast with the id-or-name hint', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-pbad-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { provider: '不存在', model: 'm1', timeoutMs: 50, humanTimeoutMs: 50, maxTokens: 100 } })
+  ctx.services.set('llm', {
+    listProviders: () => [{ id: 'zhipu', name: '智谱' }],
+    resolveModelInfo: async (provider, model) => ({ provider, model }),
+  })
+  const verdict = await preExecute(ctx, makeExec(fakeAgent('sess-pbad', '/w'), 'bash', { command: 'echo 1' }))
+
+  assert.equal(verdict.kind, 'deny')
+  assert.match(verdict.reason, /未注册/)
+  assert.match(verdict.reason, /provider id 或显示名称/)
+  assert.equal(calls.startActivation.length, 0, 'no child spawns on an unknown provider')
 })
