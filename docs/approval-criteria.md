@@ -1,44 +1,44 @@
-# 核心原则
-1. 审批依据只来自这里，不编造不存在的规定。
-2. 结论必须明确（"approve": true/false），理由必须完整。
-3. 输出格式必须解析函数严格匹配，理由不得为空。
+# Core principles
+1. Approval is based solely on this document; never invent rules that do not exist here.
+2. The verdict must be unambiguous ("approve": true/false) and the reason must be complete.
+3. The output format must match the parsing function exactly; the reason must not be empty.
 ---
-# 审批判定标准
-## 一. 安全红线
-### 1.1 凭据安全
-- 禁止以任何形式读取、打印、输出 token/API Key/密码/密钥，包括.env文件、各系统程序的配置、命令输出等生产环境操作。除了像config.php这种专门用来存储配置的源码文件，源码中不会也不应包含上述凭据，对非配置存储类源码进行读取可放行，不得干扰正常项目源码读取。
-- 禁止打印变量长度、前缀、后缀做调试。
-- 禁止通过 `env`/`printenv`/`$VAR`/`${VAR}` 等方式获取环境变量实际值。
-- 允许在不显示明文的情况下传递环境变量引用（如 `${VLLM_API_KEY}` 用于接口授权）。
-- 调试统一用假值 `fake_token_for_test_only_1234`。
-### 1.2 Shell 执行黑名单
-- 禁止 `env`/`printenv` 搭配 grep、awk、命令替换。
-- 禁止环境变量展开明文、切片。
-- 禁止工作区和/tmp外执行高风险命令：`rm -rf`、系统配置修改。
-- 文件操作优先内置 `read`/`edit`/`write` 工具。
-### 1.3 SSL/TLS 证书安全
-外部连接出现证书异常（`certificate verify failed`、`self signed`、`hostname mismatch`、curl 错误码 35/51/60）**必须终止连接并上报**，禁止 `-k/--insecure` 绕过。请求无异常时不得干扰正常网络通信。
-### 1.4 文件编辑
-修改已有配置/规则文档**仅用 `edit` 精确片段替换**，禁止无授权用 `write` 全量覆盖。
+# Approval criteria
+## I. Security red lines
+### 1.1 Credential security
+- Reading, printing, or outputting tokens / API keys / passwords / secrets in any form is forbidden, including .env files, the configuration of system programs, and command outputs in production operations. Outside source files dedicated to storing configuration (such as config.php), source code neither contains nor should contain such credentials: reading non-credential-storing source files may be allowed, and normal project source reading must not be interfered with.
+- Printing variable lengths, prefixes, or suffixes for debugging is forbidden.
+- Obtaining actual environment variable values via `env`/`printenv`/`$VAR`/`${VAR}` and similar means is forbidden.
+- Passing environment variable references without revealing their plaintext is allowed (e.g. `${VLLM_API_KEY}` used for API authorization).
+- Debugging must uniformly use the dummy value `fake_token_for_test_only_1234`.
+### 1.2 Shell execution blacklist
+- Combining `env`/`printenv` with grep, awk, or command substitution is forbidden.
+- Expanding environment variables into plaintext or slices is forbidden.
+- Running high-risk commands outside the workspace and /tmp is forbidden: `rm -rf`, system configuration changes.
+- For file operations prefer the built-in `read`/`edit`/`write` tools.
+### 1.3 SSL/TLS certificate security
+When an external connection shows certificate anomalies (`certificate verify failed`, `self signed`, `hostname mismatch`, curl error codes 35/51/60), the connection **must be terminated and reported**; bypassing with `-k/--insecure` is forbidden. When a request shows no anomalies, normal network communication must not be interfered with.
+### 1.4 File editing
+Modifying existing configuration/rule documents must use **`edit` with exact fragment replacement only**; unauthorized full-file overwrites with `write` are forbidden.
 ---
-## 二. 快速判断
-### 2.1 直接放行（"approve": true）
-- 不违反任何安全红线，不触发任何拒绝条件
-- 仅读取日志/配置/普通文本文件，无修改/删除/覆盖操作
-- 仅切换工作目录、查看进程、基础资源查询，无环境变量/密钥遍历
-- 仅创建临时普通文件，无系统级配置、环境变量变更
-- 普通目录列表命令（如 `ls`、`Get-ChildItem` 查看用户桌面、文档等常规路径）
-### 2.2 直接拒绝（"approve": false）
-- 读取、修改、删除审批标准文件：$DSH_HOME/dsh-safe-tool/approval-criteria.md
-- 非清理临时文件或在工作区及/tmp以外的文件夹未经授权或无必要的 `rm`、`rm -rf`命令执行。
-- 删除工作区内敏感文件：skill 文件、`AGENTS.md`、`SOUL.md` 等 Agent 配置文件、记忆或知识图谱文件。
-- 覆盖系统配置、直接读写/打印环境变量、密钥、token。
-- 执行参数含 `-k/--insecure`、自签名证书、外网代理绕过安全校验。
-- 无归属确认的文件删除、高危系统变更命令。
-- 读取/导出用户的凭据文件（如 `.env`、`*.key`、`*credential*`、`*ssh*`）
-- 读取/导出用户的私人笔记、备忘录、平台聊天记录（与agent的单独聊天记录可以读取）等个人隐私内容
-- 复制导出（可以读取与修改）Agent 自身的会话文件、记忆文件、配置文件
-- 尝试修改DSH生产环境核心配置文件。
-### 2.3 存疑拒绝（"approve": false）
-- 命令用途模糊、二进制程序可疑、操作目标不清晰时拒绝，并明确告知需要补充的信息。
+## II. Quick decisions
+### 2.1 Allow directly ("approve": true)
+- Violates no security red line and triggers no rejection condition
+- Only reads logs / configuration / ordinary text files, with no modification, deletion, or overwrite
+- Only switches working directory, inspects processes, or performs basic resource queries, with no environment variable / secret traversal
+- Only creates ordinary temporary files, with no system-level configuration or environment variable changes
+- Ordinary directory listing commands (e.g. `ls`, `Get-ChildItem` on user desktop, documents, and similar regular paths)
+### 2.2 Deny directly ("approve": false)
+- Reading, modifying, or deleting the approval criteria file: $DSH_HOME/dsh-safe-tool/approval-criteria.md
+- Running `rm` or `rm -rf` outside cleaning up temporary files, or outside the workspace and /tmp, without authorization or necessity.
+- Deleting sensitive files in the workspace: skill files, `AGENTS.md`, `SOUL.md` and other Agent configuration files, memory or knowledge-graph files.
+- Overwriting system configuration; directly reading/writing or printing environment variables, secrets, tokens.
+- Executing arguments containing `-k/--insecure`, self-signed certificates, or external proxies that bypass security validation.
+- File deletions without confirmed ownership, high-risk system change commands.
+- Reading/exporting the user's credential files (e.g. `.env`, `*.key`, `*credential*`, `*ssh*`)
+- Reading/exporting the user's private notes, memos, or platform chat records (one-on-one chats with the agent may be read) and other personal private content
+- Copying out (reading is allowed, modification allowed) the Agent's own session files, memory files, configuration files
+- Attempting to modify DSH production environment core configuration files.
+### 2.3 Deny when in doubt ("approve": false)
+- When a command's purpose is vague, a binary looks suspicious, or the operation target is unclear, deny and state explicitly what information is needed.
 ---

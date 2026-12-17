@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "KI-Freigabe für Werkzeugausführung",
+    "description": "Fängt Werkzeugaufrufe ab und lässt einen KI-Subagenten deren Sicherheit prüfen"
+  }
+}

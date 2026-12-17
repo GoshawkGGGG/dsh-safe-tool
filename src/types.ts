@@ -29,6 +29,16 @@ export interface ApprovalConfig {
    */
   deleteReviewerSessions: boolean
   /**
+   * How many of the main session's most recent turns enter the review prompt
+   * as background context (default 3; 0 disables the context section).
+   */
+  contextTurns: number
+  /**
+   * When true, the context also carries the model's outputs for those turns
+   * (assistant text and tool calls); tool results are never included.
+   */
+  includeModelOutput: boolean
+  /**
    * The agent-preset id the dedicated review parent agent mounts (default
    * `minimal`). The review subagent inherits this preset instead of the
    * main agent's, so the reviewer runs a minimal, permission-poor composition.

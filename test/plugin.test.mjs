@@ -478,7 +478,7 @@ test('criteria file is auto-created from docs/approval-criteria.md under $DSH_HO
   assert.equal(released, doc, 'released criteria byte-equal the repository document')
   // The bundle carries the document, not a separate hard-coded copy.
   const bundle = readFileSync(BUNDLE_PATH, 'utf8')
-  assert.ok(bundle.includes('安全红线'), 'the build inlined the approval-criteria document')
+  assert.ok(bundle.includes('Security red lines'), 'the build inlined the English approval-criteria document')
 })
 
 test('the reviewer parent is grouped and named in the UI registries', async (t) => {
@@ -950,7 +950,78 @@ test('pre-step strips non-task context for reviewer children only', async (t) =>
   assert.equal(forMain.messages.length, 5, 'main agent keeps every message')
 })
 
+
+// ─── Review context ─────────────────────────────────────────────
+
+/** A fake agent whose session replays the given event log. */
+function agentWithEvents(id, cwd, events) {
+  return fakeAgent(id, cwd, {
+    session: { id, header: { id, cwd }, snapshotEvents: () => events },
+  })
+}
+
+const CONTEXT_EVENTS = [
+  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '第一轮用户指令' }] } },
+  { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好的，我来处理' }, { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"ls"}' }] } } },
+  { type: 'tool/result', data: { message: { role: 'tool', content: [{ type: 'text', text: '工具输出内容' }] } } },
+  { type: 'turn/start', data: { turn: 2 } },
+  { type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>平台注入</system-reminder>' }] } },
+  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '第二轮用户指令' }] } },
+  { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '模型的第二轮回答' }] } } },
+]
+
+test('review context defaults to the last user turns without model output', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ctx-'))
+  const { ctx, calls } = await bootstrap(t, { home })
+  const agent = agentWithEvents('sess-ctx', '/workspaces/main', CONTEXT_EVENTS)
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  assert.equal(calls.startActivation.length, 1)
+  const prompt = calls.startActivation[0].prompt[0].text
+  assert.match(prompt, /主会话近期上下文/, 'the context section is present')
+  assert.match(prompt, /第二轮用户指令/, 'the latest user turn is included')
+  assert.match(prompt, /第一轮用户指令/, 'older turns are included within the default window')
+  assert.doesNotMatch(prompt, /模型的第二轮回答/, 'model output is excluded by default')
+  assert.doesNotMatch(prompt, /工具输出内容/, 'tool results are never included')
+  assert.doesNotMatch(prompt, /平台注入/, 'platform-derived user payloads are excluded')
+})
+
+test('review context includes model output but never tool results when enabled', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ctx2-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { includeModelOutput: true } })
+  const agent = agentWithEvents('sess-ctx2', '/workspaces/main', CONTEXT_EVENTS)
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  const prompt = calls.startActivation[0].prompt[0].text
+  assert.match(prompt, /模型的第二轮回答/, 'assistant text enters the context')
+  assert.match(prompt, /工具调用：bash/, 'tool calls (model output) enter the context')
+  assert.doesNotMatch(prompt, /工具输出内容/, 'tool results stay excluded')
+})
+
+test('contextTurns 0 disables the context section', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ctx3-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { contextTurns: 0 } })
+  const agent = agentWithEvents('sess-ctx3', '/workspaces/main', CONTEXT_EVENTS)
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  const prompt = calls.startActivation[0].prompt[0].text
+  assert.doesNotMatch(prompt, /主会话近期上下文/, 'no context section when disabled')
+  assert.doesNotMatch(prompt, /第二轮用户指令/, 'no history leaks through')
+})
+
+test('contextTurns bounds how many turns reach the reviewer', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ctx4-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { contextTurns: 1 } })
+  const agent = agentWithEvents('sess-ctx4', '/workspaces/main', CONTEXT_EVENTS)
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  const prompt = calls.startActivation[0].prompt[0].text
+  assert.match(prompt, /第二轮用户指令/, 'the latest turn is included')
+  assert.doesNotMatch(prompt, /第一轮用户指令/, 'older turns are cut by the window')
+})
+
 // ─── Artifact cleanup ───────────────────────────────────────────
+
 
 test('a disposed review child is deleted even though stat() no longer resolves it', async (t) => {
   // The defect this pins down: the cleanup used to read the child's header back

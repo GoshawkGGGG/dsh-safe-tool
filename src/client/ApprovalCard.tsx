@@ -34,6 +34,8 @@ interface ApprovalConfigView {
   autoAllowPatterns: string
   deleteReviewerSessions: boolean
   reviewerPreset: string
+  contextTurns: number
+  includeModelOutput: boolean
 }
 
 /** Join a string array (if present) or return the fallback. */
@@ -58,6 +60,8 @@ function decodeConfig(value: Record<string, unknown> | undefined): ApprovalConfi
     reviewerPreset: typeof value?.reviewerPreset === 'string' && value.reviewerPreset !== ''
       ? value.reviewerPreset
       : 'minimal',
+    contextTurns: typeof value?.contextTurns === 'number' ? value.contextTurns : 3,
+    includeModelOutput: value?.includeModelOutput === true,
   }
 }
 
@@ -74,6 +78,8 @@ function configToOps(c: ApprovalConfigView): SettingsPathOpView[] {
     { op: 'set', path: ['tools'], value: c.tools.split(',').map(s => s.trim()).filter(s => s.length > 0) },
     { op: 'set', path: ['autoAllowPatterns'], value: c.autoAllowPatterns.split('\n').map(s => s.trim()).filter(s => s.length > 0) },
     { op: 'set', path: ['deleteReviewerSessions'], value: c.deleteReviewerSessions },
+    { op: 'set', path: ['contextTurns'], value: c.contextTurns },
+    { op: 'set', path: ['includeModelOutput'], value: c.includeModelOutput },
     c.reviewerPreset === '' ? { op: 'unset' as const, path: ['reviewerPreset'] } : { op: 'set' as const, path: ['reviewerPreset'], value: c.reviewerPreset },
   ]
 }
@@ -422,6 +428,32 @@ export function ApprovalCard({ t, view, form, stats }: ApprovalCardProps): React
             onChange={(e) => update('humanTimeoutMs', Number(e.target.value))}
           />
           <p className={CSS.hint}>{t('t31')}</p>
+        </div>
+
+        <div className={CSS.field}>
+          <label className={CSS.label}>{t('t56')}</label>
+          <input
+            type="number"
+            className={CSS.input}
+            value={c.contextTurns}
+            disabled={!writable}
+            onChange={(e) => update('contextTurns', Number(e.target.value))}
+          />
+          <p className={CSS.hint}>{t('t57')}</p>
+        </div>
+
+        <div className={CSS.field}>
+          <label className={CSS.label}>{t('t58')}</label>
+          <select
+            className={CSS.select}
+            value={c.includeModelOutput ? 'yes' : 'no'}
+            disabled={!writable}
+            onChange={(e) => update('includeModelOutput', e.target.value === 'yes')}
+          >
+            <option value="no">{t('t60')}</option>
+            <option value="yes">{t('t61')}</option>
+          </select>
+          <p className={CSS.hint}>{t('t59')}</p>
         </div>
 
         <div className={CSS.field}>

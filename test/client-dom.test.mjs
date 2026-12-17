@@ -310,7 +310,7 @@ test('saving the settings card does not storm the Host with requests', async () 
     await new Promise(r => setTimeout(r, 400))
 
     assert.equal(mutations, 1, 'exactly one write for one save')
-    assert.equal(savedOps.length, 11, 'only the 11 user fields are written')
+    assert.equal(savedOps.length, 13, 'only the 13 user fields are written')
     assert.ok(
       !savedOps.some(op => op.path[0] === 'sessions'),
       'the card never writes the tallies field it does not own',
