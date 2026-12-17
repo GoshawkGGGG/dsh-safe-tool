@@ -481,18 +481,78 @@ test('criteria file is auto-created from docs/approval-criteria.md under $DSH_HO
   assert.ok(bundle.includes('Security red lines'), 'the build inlined the English approval-criteria document')
 })
 
-test('the reviewer parent is grouped and named in the UI registries', async (t) => {
+test('the reviewer parent is grouped, named and attached in the UI registries', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-deco-'))
-  const { ctx, REVIEWER_WORKSPACE } = await bootstrap(t, { home })
+  const { ctx, REVIEWER_WORKSPACE } = await bootstrap(t, { home, config: { deleteReviewerSessions: false } })
   const created = []
   const renamed = []
-  ctx.services.set('workspaceRegistry', { create: async (path, title) => { created.push([path, title]) } })
+  const attached = []
+  ctx.services.set('workspaceRegistry', {
+    create: async (path, title) => {
+      created.push([path, title])
+      return { title, setTitle: async () => {}, attachSession: async (id) => { attached.push(id) } }
+    },
+  })
   ctx.services.set('sessionTitle', { get: () => undefined, rename: async (session, title) => { renamed.push([String(session.id), title]) } })
   await preExecute(ctx, makeExec(fakeAgent('sess-deco', '/workspaces/main'), 'bash', { command: 'echo 1' }))
 
   assert.deepEqual(created, [[REVIEWER_WORKSPACE, 'AI工具执行审批']], 'the review workspace is registered under its group name')
   assert.equal(renamed.length, 1, 'the parent title is pinned once per creation')
   assert.equal(renamed[0][1], '审核主代理')
+  assert.equal(attached.length, 1, 'the visible parent is attached to the workspace')
+  assert.equal(attached[0], 'dsh-safe-tool-reviewer-parent', 'the attached member is the reviewer parent session itself')
+})
+
+test('a kept review child is attached to the review workspace', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-deco4-'))
+  const { ctx, REVIEWER_WORKSPACE } = await bootstrap(t, { home, config: { deleteReviewerSessions: false } })
+  const attached = []
+  const detached = []
+  ctx.services.set('workspaceRegistry', {
+    resolveByPath: async (path) => {
+      assert.equal(path, REVIEWER_WORKSPACE, 'membership resolution uses the review workspace directory')
+      return {
+        attachSession: async (id) => { attached.push(id) },
+        detachSession: async (id) => { detached.push(id) },
+      }
+    },
+  })
+  ctx.services.set('sessionTitle', { get: () => undefined, rename: async () => {} })
+  await preExecute(ctx, makeExec(fakeAgent('sess-deco4', '/workspaces/main'), 'bash', { command: 'echo 1' }))
+
+  assert.deepEqual(attached, ['child-1'], 'the kept child joins the review workspace')
+  assert.deepEqual(detached, [], 'a kept child is never detached')
+})
+
+test('a deleted review child is detached before its artifact removal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-deco5-'))
+  const { ctx } = await bootstrap(t, { home, config: { deleteReviewerSessions: true } })
+  const attached = []
+  const detached = []
+  ctx.services.set('workspaceRegistry', {
+    resolveByPath: async () => ({
+      attachSession: async (id) => { attached.push(id) },
+      detachSession: async (id) => { detached.push(id) },
+    }),
+  })
+  ctx.services.set('sessionTitle', { get: () => undefined, rename: async () => {} })
+  await preExecute(ctx, makeExec(fakeAgent('sess-deco5', '/workspaces/main'), 'bash', { command: 'echo 1' }))
+
+  assert.deepEqual(attached, [], 'a deleted child never joins the workspace')
+  assert.deepEqual(detached, ['child-1'], 'the deleted child is detached from the durable record')
+})
+
+test('the hidden delete-mode parent is not attached to the workspace', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-deco3-'))
+  const { ctx } = await bootstrap(t, { home, config: { deleteReviewerSessions: true } })
+  const attached = []
+  ctx.services.set('workspaceRegistry', {
+    create: async () => ({ title: 'AI工具执行审批', setTitle: async () => {}, attachSession: async (id) => { attached.push(id) } }),
+  })
+  ctx.services.set('sessionTitle', { get: () => undefined, rename: async () => {} })
+  await preExecute(ctx, makeExec(fakeAgent('sess-deco3', '/workspaces/main'), 'bash', { command: 'echo 1' }))
+
+  assert.equal(attached.length, 0, 'the hidden parent must not surface in the group')
 })
 
 test('an already-correct parent title is not re-appended', async (t) => {

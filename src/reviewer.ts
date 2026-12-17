@@ -381,6 +381,33 @@ export async function startReviewer(
         // Fall back to the spawn cwd, which is the same directory.
       }
     }
+    // Workspace membership: attach-only by platform design — nothing groups a
+    // session by cwd automatically, so a kept child must join the review
+    // workspace explicitly, and a deleted child is detached before its
+    // artifact removal (both idempotent; the detach also prunes the durable
+    // record instead of waiting for the view's next self-heal).
+    if (childId !== undefined) {
+      const registry = ctx.get('workspaceRegistry', false) as {
+        resolveByPath?: (path: string) => Promise<{
+          attachSession?: (sessionId: string) => Promise<void>
+          detachSession?: (sessionId: string) => Promise<void>
+        } | undefined>
+      } | undefined
+      if (typeof registry?.resolveByPath === 'function') {
+        try {
+          const workspace = await registry.resolveByPath(request.cwd)
+          if (workspace !== undefined) {
+            if (request.deleteSession && typeof workspace.detachSession === 'function') {
+              await workspace.detachSession(String(childId))
+            } else if (!request.deleteSession && typeof workspace.attachSession === 'function') {
+              await workspace.attachSession(String(childId))
+            }
+          }
+        } catch {
+          // Grouping is presentation-only; a failure must never affect the verdict.
+        }
+      }
+    }
     // Always dispose to prevent session persistence
     // dispose() is idempotent — safe to call even if already settled
     if (run !== undefined) {

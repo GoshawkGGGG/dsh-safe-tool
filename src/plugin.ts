@@ -331,6 +331,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
           h.parentSession === REVIEWER_PARENT_SESSION && h.origin === 'subagent',
         )
       for (const header of children) {
+        await detachReviewerWorkspaceMember(ctx, String(header.id))
         await removeReviewerSession(ctx, { id: String(header.id), cwd: header.cwd })
       }
     } catch {
@@ -435,6 +436,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       if (stored !== undefined && !parentConfigMatches(stored, visible, presetId, reviewerWorkspaceDir)) {
         // Stale config (visibility flip, preset change, or moved workspace):
         // the parent's session is empty, so discarding it loses no history.
+        await detachReviewerWorkspaceMember(ctx, String(stored.id))
         await removeReviewerSession(ctx, { id: String(stored.id), cwd: stored.cwd })
         stored = undefined
       }
@@ -475,7 +477,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       // shares its cwd) under a stable name, and pin the parent's title. Both
       // services are optional mounts (absent in headless profiles) — a
       // failure only costs the display name, never the review itself.
-      void decorateReviewerParent(ctx, handle.agent, reviewerWorkspaceDir).catch((error: unknown) => {
+      void decorateReviewerParent(ctx, handle.agent, reviewerWorkspaceDir, visible).catch((error: unknown) => {
         ctx.logger('dsh-safe-tool').warn('reviewer parent naming unavailable: %C', error)
       })
       return handle.agent
@@ -1130,9 +1132,13 @@ const REVIEWER_PARENT_TITLE = '审核主代理'
  * pins the parent's title and suppresses automatic title generation. Both
  * services are optional mounts — callers degrade to an unnamed session.
  */
-async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorkspaceDir: string): Promise<void> {
+async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorkspaceDir: string, visible: boolean): Promise<void> {
   const registry = ctx.get('workspaceRegistry', false) as {
-    create?: (path: string, title?: string) => Promise<{ title?: string; setTitle?: (title: string) => Promise<unknown> }>
+    create?: (path: string, title?: string) => Promise<{
+      title?: string
+      setTitle?: (title: string) => Promise<unknown>
+      attachSession?: (sessionId: string) => Promise<void>
+    }>
   } | undefined
   if (typeof registry?.create === 'function') {
     // `create` reuses the entity for an existing path without retitling it —
@@ -1142,6 +1148,16 @@ async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorksp
     if (workspace !== undefined && workspace.title !== REVIEWER_WORKSPACE_TITLE && typeof workspace.setTitle === 'function') {
       await workspace.setTitle(REVIEWER_WORKSPACE_TITLE)
     }
+    // Workspace membership is attach-only: nothing groups a session by its
+    // cwd automatically (the platform attaches solely in the remote
+    // create/fork path when the REQUEST names a workspace), and `create`
+    // always starts with an empty membership — so the parent must be
+    // attached explicitly or the group stays empty and the session shows
+    // under "未分组". Only the visible parent joins the group; the hidden
+    // delete-mode parent must not surface in the sidebar.
+    if (visible && workspace !== undefined && typeof workspace.attachSession === 'function') {
+      await workspace.attachSession(String(agent.session.id))
+    }
   }
   const titles = ctx.get('sessionTitle', false) as {
     get?: (session: Agent['session']) => { title?: string } | undefined
@@ -1149,6 +1165,29 @@ async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorksp
   } | undefined
   if (typeof titles?.rename === 'function' && titles?.get?.(agent.session)?.title !== REVIEWER_PARENT_TITLE) {
     await titles.rename(agent.session, REVIEWER_PARENT_TITLE)
+  }
+}
+
+/**
+ * Remove one session from the review workspace's durable membership.
+ * Attachment is attach-only on this platform — nothing prunes membership when
+ * a session is deleted — so every deletion path detaches explicitly; without
+ * this the record keeps the id until the view's next reindex self-heal.
+ * Best-effort: an absent registry or a non-member id is a no-op.
+ */
+async function detachReviewerWorkspaceMember(ctx: Context, sessionId: string): Promise<void> {
+  try {
+    const registry = ctx.get('workspaceRegistry', false) as {
+      list?: () => Array<{ path?: string; detachSession?: (sessionId: string) => Promise<void> }>
+    } | undefined
+    if (typeof registry?.list !== 'function') return
+    for (const workspace of registry.list()) {
+      if (typeof workspace.detachSession === 'function') {
+        await workspace.detachSession(sessionId)
+      }
+    }
+  } catch {
+    // Presentation-only; cleanup must never fail the review path.
   }
 }
 
