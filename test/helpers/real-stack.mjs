@@ -162,19 +162,30 @@ export async function withRealStack(t, { home, structured, config } = {}) {
   }
 
   const parentHandles = []
+  // Simulates the platform's agent store: `get` returns a live agent when one
+  // is registered; `agents.resume` on an id whose agent is still in the store
+  // rejects with already-registered (the reload race the review parent must
+  // survive). Tests flip `storeAgent` to reproduce that race.
+  const agentStore = new Map()
   const agents = {
     create: async (opts) => {
       if (typeof opts.setup === 'function') await opts.setup(root)
       const handle = { agent: fakeAgent(opts.sessionId, reviewWorkspace), dispose: async () => {} }
       parentHandles.push(handle)
+      agentStore.set(opts.sessionId, handle.agent)
       return handle
     },
     resume: async (opts) => {
       if (typeof opts.setup === 'function') await opts.setup(root)
+      if (agentStore.has(opts.resumeSessionId) && agents.failResumeWhenRegistered) {
+        throw new Error(`agent "${opts.resumeSessionId}" is already registered`)
+      }
       const handle = { agent: fakeAgent('dsh-safe-tool-reviewer-parent', reviewWorkspace), dispose: async () => {} }
       parentHandles.push(handle)
+      agentStore.set(opts.resumeSessionId, handle.agent)
       return handle
     },
+    get: (id) => agentStore.get(id),
   }
 
   const agentPresets = { list: async () => [{ id: 'minimal', name: 'minimal' }], mount: async () => {} }
@@ -248,6 +259,7 @@ export async function withRealStack(t, { home, structured, config } = {}) {
   return {
     root,
     calls,
+    agents,
     settings,
     reviewWorkspace,
     sessionRootDir,

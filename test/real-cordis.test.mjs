@@ -68,6 +68,39 @@ test('real cordis: a settled review writes one tally op to the plugin entry docu
   await stack.teardown()
 })
 
+test('real cordis: a live leftover parent agent is reused after an entry reload race', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-cordis-reload-'))
+  const stack = await withRealStack(t, { home, config: { deleteReviewerSessions: false } })
+  // Simulate the platform semantics behind the reload race: the old entry's
+  // parent agent is still in the agents store when the reloaded instance
+  // resumes the same id.
+  stack.agents.failResumeWhenRegistered = true
+
+  const exec = {
+    name: 'bash',
+    arguments: { command: 'echo reload-race' },
+    agent: fakeAgent('sess-reload', '/workspaces/main'),
+    signal: new AbortController().signal,
+  }
+  const verdict = await stack.root.waterfall(
+    stack.root,
+    'tools/pre-execute',
+    exec,
+    () => Promise.resolve({ kind: 'allow' }),
+  )
+  assert.equal(verdict.kind, 'allow', 'the review still approves through the live parent')
+
+  // The spawn MUST carry the dedicated review parent — never the calling
+  // session's agent (the fallback that leaked the review into the user
+  // session).
+  const spec = stack.calls.startActivation.at(-1)
+  assert.equal(String(spec.parent.session.id), 'dsh-safe-tool-reviewer-parent',
+    'the review ran under the dedicated parent, not the caller')
+  assert.equal(spec.cwd, stack.reviewWorkspace, 'the child stayed in the review workspace')
+
+  await stack.teardown()
+})
+
 test('real cordis: a denied review is tallied as denied, and clear-all resets the dict', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-cordis-deny-'))
   const stack = await withRealStack(t, {

@@ -450,7 +450,24 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
 
       let handle: { agent: Agent; dispose: () => Promise<void> }
       try {
-        handle = stored !== undefined
+        // A live agent under this id may survive an entry reload (the old
+        // fiber's drain of its created agents is asynchronous, so a resume
+        // issued right after a config save races it and rejects with
+        // already-registered). Reuse it: `agents.get` is the platform's
+        // consumer lookup for exactly this — the handle stays with the
+        // creating owner, and the reused agent is the same review parent.
+        const live = (agents as unknown as {
+          get?: (id: string) => Agent | undefined
+        }).get?.(REVIEWER_PARENT_SESSION)
+        if (stored !== undefined && live !== undefined) {
+          handle = {
+            agent: live,
+            // The platform drains agents created on a disposed owner fiber by
+            // itself; a consumer reusing a bare agent holds no teardown
+            // capability, so the disposer is intentionally a no-op here.
+            dispose: async () => {},
+          }
+        } else handle = stored !== undefined
           ? await agents.resume({
               resumeSessionId: REVIEWER_PARENT_SESSION,
               agentOptions: {},
@@ -468,8 +485,19 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
               setup,
             })
       } catch (error) {
-        // Reported once, at the fallback site in the review path.
-        throw error
+        // The reload race can also surface as a rejection from resume/create
+        // after `agents.get` already returned undefined (the old fiber's drain
+        // completed in between): a second attempt at a live agent costs
+        // nothing and keeps the review under its dedicated parent.
+        const live = (agents as unknown as {
+          get?: (id: string) => Agent | undefined
+        }).get?.(REVIEWER_PARENT_SESSION)
+        if (live !== undefined && stored !== undefined) {
+          handle = { agent: live, dispose: async () => {} }
+        } else {
+          // Reported once, at the fallback site in the review path.
+          throw error
+        }
       }
       reviewerParent = { handle, visible }
       // Presentation-only decoration, best-effort: register the review
