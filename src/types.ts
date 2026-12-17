@@ -39,6 +39,12 @@ export interface ApprovalConfig {
    */
   includeModelOutput: boolean
   /**
+   * When true, the context also carries platform-injected user-role content
+   * (memory, skills, runtime context), labeled by source; default collects
+   * genuine user input only.
+   */
+  includeSystemContext: boolean
+  /**
    * The agent-preset id the dedicated review parent agent mounts (default
    * `minimal`). The review subagent inherits this preset instead of the
    * main agent's, so the reviewer runs a minimal, permission-poor composition.

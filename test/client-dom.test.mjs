@@ -310,7 +310,7 @@ test('saving the settings card does not storm the Host with requests', async () 
     await new Promise(r => setTimeout(r, 400))
 
     assert.equal(mutations, 1, 'exactly one write for one save')
-    assert.equal(savedOps.length, 13, 'only the 13 user fields are written')
+    assert.equal(savedOps.length, 14, 'only the 14 user fields are written')
     assert.ok(
       !savedOps.some(op => op.path[0] === 'sessions'),
       'the card never writes the tallies field it does not own',
@@ -438,6 +438,28 @@ test('header button renders, toggles the enable switch, and does not storm', asy
   }
 })
 
+test('the settings editor renders collapsible groups with only the first expanded', async () => {
+  const mounted = await mount(300, 'plugins.row.config', { view: 'summary' })
+  try {
+    await mounted.render({ view: 'page', form: makePageForm(READY_CONFIG) })
+    const groups = [...globalThis.document.querySelectorAll('details.dshst-group')]
+    assert.equal(groups.length, 5, 'the editor renders five functional groups')
+    for (const group of groups) {
+      const header = group.querySelector('summary.dshst-groupHeader')
+      assert.ok(header, 'every group carries a clickable header')
+      assert.ok(header.textContent.trim().length > 0, 'every header carries a title')
+    }
+    assert.equal(groups[0].hasAttribute('open'), true, 'the main-switch group starts expanded')
+    assert.equal(
+      groups.slice(1).every(group => !group.hasAttribute('open')),
+      true,
+      'the remaining groups start collapsed',
+    )
+  } finally {
+    await mounted.unmount()
+  }
+})
+
 test('the row summary costs no bridge traffic and mirrors the editor\'s unsaved marker', async () => {
   // The page mounts this card twice for one row: `view:'summary'` for the row
   // line and `view:'page'` for the editor. The summary is static text, so it must
@@ -467,10 +489,9 @@ test('the row summary costs no bridge traffic and mirrors the editor\'s unsaved 
     assert.ok(afterEditor >= 2, 'the editor loads the tallies and the preset list')
 
     const editorDoc = globalThis.document
-    const card = editorDoc.querySelector('[class="dshst-card"]') ?? editorDoc.body
-    // Toggling a control is the proven way to make the editor dirty (a
-    // controlled text input needs React's value tracker, a switch does not).
-    const enableToggle = [...card.querySelectorAll('button')]
+    // The settings editor is a stack of collapsible groups; the enable switch
+    // lives in the first group, not in a flat card.
+    const enableToggle = [...editorDoc.querySelectorAll('button')]
       .find(button => /已启用|已禁用/.test(button.textContent))
     assert.ok(enableToggle, 'the editor rendered its enable switch')
     enableToggle.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))

@@ -1026,6 +1026,7 @@ const CONTEXT_EVENTS = [
   { type: 'tool/result', data: { message: { role: 'tool', content: [{ type: 'text', text: '工具输出内容' }] } } },
   { type: 'turn/start', data: { turn: 2 } },
   { type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>平台注入</system-reminder>' }] } },
+  { type: 'user/message', data: { source: { kind: 'memory' }, content: [{ type: 'text', text: '记忆插件注入的内容' }] } },
   { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '第二轮用户指令' }] } },
   { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '模型的第二轮回答' }] } } },
 ]
@@ -1044,6 +1045,7 @@ test('review context defaults to the last user turns without model output', asyn
   assert.doesNotMatch(prompt, /模型的第二轮回答/, 'model output is excluded by default')
   assert.doesNotMatch(prompt, /工具输出内容/, 'tool results are never included')
   assert.doesNotMatch(prompt, /平台注入/, 'platform-derived user payloads are excluded')
+  assert.doesNotMatch(prompt, /记忆插件注入的内容/, 'memory and other plugin injections are excluded by default')
 })
 
 test('review context includes model output but never tool results when enabled', async (t) => {
@@ -1056,6 +1058,19 @@ test('review context includes model output but never tool results when enabled',
   assert.match(prompt, /模型的第二轮回答/, 'assistant text enters the context')
   assert.match(prompt, /工具调用：bash/, 'tool calls (model output) enter the context')
   assert.doesNotMatch(prompt, /工具输出内容/, 'tool results stay excluded')
+})
+
+test('includeSystemContext admits plugin injections with a source label', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ctx5-'))
+  const { ctx, calls } = await bootstrap(t, { home, config: { includeSystemContext: true } })
+  const agent = agentWithEvents('sess-ctx5', '/workspaces/main', CONTEXT_EVENTS)
+  await preExecute(ctx, makeExec(agent, 'bash', { command: 'echo 1' }))
+
+  const prompt = calls.startActivation[0].prompt[0].text
+  assert.match(prompt, /\[system\/plugin context\] \[memory\] 记忆插件注入的内容/, 'injections enter labeled by source kind')
+  assert.match(prompt, /\[system\/plugin context\] \[runtime-context\]/, 'runtime-context enters too when the switch is on')
+  // 真实用户消息仍以原样收集，不带标注
+  assert.match(prompt, /用户：第二轮用户指令/, 'genuine user turns stay unlabeled')
 })
 
 test('contextTurns 0 disables the context section', async (t) => {

@@ -71,6 +71,7 @@ export const Config = Schema.object({
   reviewerPreset: Schema.string().default('minimal').volatile(),
   contextTurns: Schema.number().default(3).volatile(),
   includeModelOutput: Schema.boolean().default(false).volatile(),
+  includeSystemContext: Schema.boolean().default(false).volatile(),
   // Per-session approval tallies. 0.1.x kept them in a dedicated settings
   // namespace; 0.2.x has no custom namespaces, so they ride this entry's own
   // document — the same `sessions` dict, written the same way.
@@ -106,6 +107,7 @@ function readConfig(raw: Record<string, unknown> | ApprovalConfig): ApprovalConf
     reviewerPreset: read<string>('reviewerPreset'),
     contextTurns: read<number>('contextTurns'),
     includeModelOutput: read<boolean>('includeModelOutput'),
+    includeSystemContext: read<boolean>('includeSystemContext'),
   }
 }
 
@@ -679,7 +681,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       args: JSON.stringify(exec.arguments, null, 2),
       workspace: exec.agent?.session?.header?.cwd ?? process.cwd(),
       criteria: criteriaText,
-      context: collectReviewContext(exec.agent, cfg.contextTurns, cfg.includeModelOutput),
+      context: collectReviewContext(exec.agent, cfg.contextTurns, cfg.includeModelOutput, cfg.includeSystemContext),
     })
 
     // Launch review subagent (exec.agent is guaranteed non-null by guard above)
@@ -921,6 +923,9 @@ function removeLegacyReviewerParentArtifacts(id: string): void {
 
 // ─── Helpers ──────────────────────────────────────────────────
 
+/** Label prefix for platform-injected context admitted behind the switch. */
+const CONTEXT_INJECTION_TAG = '[system/plugin context]'
+
 /** Per-item text caps for the review context section. */
 const CONTEXT_TEXT_CAP = 400
 const CONTEXT_CALL_CAP = 160
@@ -958,7 +963,7 @@ function clip(text: string, cap: number): string {
  * own auto-review). Tool results are never included — tool OUTPUT is untrusted
  * data, and only the user asked for model outputs.
  */
-function collectReviewContext(agent: Agent, contextTurns: number, includeModelOutput: boolean): string {
+function collectReviewContext(agent: Agent, contextTurns: number, includeModelOutput: boolean, includeSystemContext: boolean): string {
   if (contextTurns <= 0) return ''
   const session = (agent as unknown as { session?: { snapshotEvents?: () => Array<Record<string, unknown>> } }).session
   const events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
@@ -979,12 +984,20 @@ function collectReviewContext(agent: Agent, contextTurns: number, includeModelOu
       turns.push(current)
     }
     if (event.type === 'user/message') {
-      // Platform-derived user-role payloads (runtime-context snapshots and
-      // similar) are not 用户内容; their source kind marks them.
+      // Only genuine user input (`source.kind: 'user'`) is user content.
+      // Everything else in the user role — memory/skill/plugin injections and
+      // runtime-context snapshots — is platform-authored; it enters the
+      // context solely behind the includeSystemContext switch, labeled by
+      // source so the reviewer never reads it as user authorization.
       const data = event.data as { source?: { kind?: unknown }; content?: unknown } | undefined
-      if (data?.source?.kind === 'runtime-context') continue
+      const kind = typeof data?.source?.kind === 'string' ? data.source.kind : undefined
       const text = messageText(data?.content)
-      if (text.length > 0) current.user.push(clip(text, CONTEXT_TEXT_CAP))
+      if (text.length === 0) continue
+      if (kind === 'user') {
+        current.user.push(clip(text, CONTEXT_TEXT_CAP))
+      } else if (includeSystemContext && kind !== undefined) {
+        current.user.push(clip(`${CONTEXT_INJECTION_TAG} [${kind}] ${text}`, CONTEXT_TEXT_CAP))
+      }
     } else if (event.type === 'assistant/message' && includeModelOutput) {
       const data = event.data as { message?: { content?: unknown } } | undefined
       const content = Array.isArray(data?.message?.content) ? data.message.content : []

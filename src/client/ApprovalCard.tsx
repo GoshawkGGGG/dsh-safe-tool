@@ -36,6 +36,7 @@ interface ApprovalConfigView {
   reviewerPreset: string
   contextTurns: number
   includeModelOutput: boolean
+  includeSystemContext: boolean
 }
 
 /** Join a string array (if present) or return the fallback. */
@@ -62,6 +63,7 @@ function decodeConfig(value: Record<string, unknown> | undefined): ApprovalConfi
       : 'minimal',
     contextTurns: typeof value?.contextTurns === 'number' ? value.contextTurns : 3,
     includeModelOutput: value?.includeModelOutput === true,
+    includeSystemContext: value?.includeSystemContext === true,
   }
 }
 
@@ -80,6 +82,7 @@ function configToOps(c: ApprovalConfigView): SettingsPathOpView[] {
     { op: 'set', path: ['deleteReviewerSessions'], value: c.deleteReviewerSessions },
     { op: 'set', path: ['contextTurns'], value: c.contextTurns },
     { op: 'set', path: ['includeModelOutput'], value: c.includeModelOutput },
+    { op: 'set', path: ['includeSystemContext'], value: c.includeSystemContext },
     c.reviewerPreset === '' ? { op: 'unset' as const, path: ['reviewerPreset'] } : { op: 'set' as const, path: ['reviewerPreset'], value: c.reviewerPreset },
   ]
 }
@@ -115,6 +118,10 @@ const CSS = {
   discard: 'dshst-discard',
   summary: 'dshst-summary',
   pending: 'dshst-pending',
+  groupTitle: 'dshst-groupTitle',
+  groups: 'dshst-groups',
+  group: 'dshst-group',
+  groupHeader: 'dshst-groupHeader',
 }
 
 /** Whether two decoded views carry the same editable values. */
@@ -130,6 +137,9 @@ function sameView(a: ApprovalConfigView, b: ApprovalConfigView): boolean {
     && a.autoAllowPatterns === b.autoAllowPatterns
     && a.deleteReviewerSessions === b.deleteReviewerSessions
     && a.reviewerPreset === b.reviewerPreset
+    && a.contextTurns === b.contextTurns
+    && a.includeModelOutput === b.includeModelOutput
+    && a.includeSystemContext === b.includeSystemContext
 }
 
 /**
@@ -315,249 +325,306 @@ export function ApprovalCard({ t, view, form, stats }: ApprovalCardProps): React
   const writable = snapshot.writable
 
   return (
-    <div className={CSS.card}>
-      <div className={CSS.body}>
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t18')}</label>
-          <div>
-            <button
-              type="button"
-              className={`${CSS.btn} ${c.enabled ? CSS.save : CSS.discard}`}
-              disabled={!writable}
-              onClick={() => update('enabled', !c.enabled)}
-            >
-              {c.enabled ? t('t6') : t('t7')}
-            </button>
+    <div className={CSS.groups}>
+      {/* ── 总开关 ── */}
+      <details className={CSS.group} open>
+        <summary className={CSS.groupHeader}>
+          <span className={CSS.groupTitle}>{t('t62')}</span>
+        </summary>
+        <div className={CSS.body}>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t18')}</label>
+            <div>
+              <button
+                type="button"
+                className={`${CSS.btn} ${c.enabled ? CSS.save : CSS.discard}`}
+                disabled={!writable}
+                onClick={() => update('enabled', !c.enabled)}
+              >
+                {c.enabled ? t('t6') : t('t7')}
+              </button>
+            </div>
+            <p className={CSS.hint}>{t('t19')}</p>
           </div>
-          <p className={CSS.hint}>{t('t19')}</p>
-        </div>
 
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t20')}</label>
-          <div>
-            <button
-              type="button"
-              className={`${CSS.btn} ${c.deleteReviewerSessions ? CSS.save : CSS.discard}`}
-              disabled={!writable}
-              onClick={() => update('deleteReviewerSessions', !c.deleteReviewerSessions)}
-            >
-              {c.deleteReviewerSessions ? t('t8') : t('t9')}
-            </button>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t20')}</label>
+            <div>
+              <button
+                type="button"
+                className={`${CSS.btn} ${c.deleteReviewerSessions ? CSS.save : CSS.discard}`}
+                disabled={!writable}
+                onClick={() => update('deleteReviewerSessions', !c.deleteReviewerSessions)}
+              >
+                {c.deleteReviewerSessions ? t('t8') : t('t9')}
+              </button>
+            </div>
+            <p className={CSS.hint}>
+              {c.deleteReviewerSessions
+                ? t('t10')
+                : t('t11')}
+            </p>
           </div>
-          <p className={CSS.hint}>
-            {c.deleteReviewerSessions
-              ? t('t10')
-              : t('t11')}
-          </p>
         </div>
+      </details>
 
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t21')}</label>
-          <select
-            className={CSS.select}
-            value={c.reviewerPreset}
-            disabled={!writable}
-            onChange={(e) => update('reviewerPreset', e.target.value)}
-          >
-            {!presets.some(p => p.id === c.reviewerPreset) ? (
-              <option value={c.reviewerPreset}>{c.reviewerPreset}</option>
-            ) : null}
-            {presets.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-          <p className={CSS.hint}>{t('t22')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t23')}</label>
-          <input
-            type="text"
-            className={CSS.input}
-            placeholder={t('t12')}
-            value={c.provider}
-            disabled={!writable}
-            onChange={(e) => update('provider', e.target.value)}
-          />
-          <p className={CSS.hint}>{t('t24')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t25')}</label>
-          <input
-            type="text"
-            className={CSS.input}
-            placeholder={t('t13')}
-            value={c.model}
-            disabled={!writable}
-            onChange={(e) => update('model', e.target.value)}
-          />
-          <p className={CSS.hint}>{t('t26')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t27')}</label>
-          <input
-            type="number"
-            className={CSS.input}
-            value={c.maxTokens}
-            disabled={!writable}
-            onChange={(e) => update('maxTokens', Number(e.target.value))}
-          />
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t28')}</label>
-          <input
-            type="number"
-            className={CSS.input}
-            value={c.timeoutMs}
-            disabled={!writable}
-            onChange={(e) => update('timeoutMs', Number(e.target.value))}
-          />
-          <p className={CSS.hint}>{t('t29')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t30')}</label>
-          <input
-            type="number"
-            className={CSS.input}
-            value={c.humanTimeoutMs}
-            disabled={!writable}
-            onChange={(e) => update('humanTimeoutMs', Number(e.target.value))}
-          />
-          <p className={CSS.hint}>{t('t31')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t56')}</label>
-          <input
-            type="number"
-            className={CSS.input}
-            value={c.contextTurns}
-            disabled={!writable}
-            onChange={(e) => update('contextTurns', Number(e.target.value))}
-          />
-          <p className={CSS.hint}>{t('t57')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t58')}</label>
-          <select
-            className={CSS.select}
-            value={c.includeModelOutput ? 'yes' : 'no'}
-            disabled={!writable}
-            onChange={(e) => update('includeModelOutput', e.target.value === 'yes')}
-          >
-            <option value="no">{t('t60')}</option>
-            <option value="yes">{t('t61')}</option>
-          </select>
-          <p className={CSS.hint}>{t('t59')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t32')}</label>
-          <select
-            className={CSS.select}
-            value={c.filterMode}
-            disabled={!writable}
-            onChange={(e) => update('filterMode', e.target.value as 'deny-list' | 'allow-list')}
-          >
-            <option value="deny-list">{t('t33')}</option>
-            <option value="allow-list">{t('t34')}</option>
-          </select>
-          <p className={CSS.hint}>
-            {c.filterMode === 'deny-list'
-              ? t('t14')
-              : t('t15')}
-          </p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t35')}</label>
-          <input
-            type="text"
-            className={CSS.input}
-            value={c.tools}
-            disabled={!writable}
-            onChange={(e) => update('tools', e.target.value)}
-          />
-          <p className={CSS.hint}>{t('t36')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t37')}</label>
-          <textarea
-            className={CSS.textarea}
-            rows={3}
-            value={c.autoAllowPatterns}
-            disabled={!writable}
-            onChange={(e) => update('autoAllowPatterns', e.target.value)}
-          />
-          <p className={CSS.hint}>{t('t38')}</p>
-        </div>
-
-        <div className={CSS.field}>
-          <label className={CSS.label}>{t('t39')}</label>
-          {statsState.loading ? (
-            <p className={CSS.hint}>{t('t40')}</p>
-          ) : Object.keys(statsState.sessions).length === 0 ? (
-            <p className={CSS.hint}>{t('t41')}</p>
-          ) : (
-            <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '180px', overflowY: 'auto' }}>
-                {Object.entries(statsState.sessions).map(([sessionId, stat]) => (
-                  <label key={sessionId} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--dsw-alias-label-primary)' }}>
-                    <input
-                      type="checkbox"
-                      checked={!!statsState.selected[sessionId]}
-                      onChange={() => toggleSelect(sessionId)}
-                    />
-                    <span style={{ fontFamily: 'monospace' }}>{sessionId.slice(0, 8)}…</span>
-                    <span style={{ flex: 1, color: 'var(--dsw-alias-label-secondary)' }}>{t('t50')} {stat.total}</span>
-                    <button
-                      type="button"
-                      className={CSS.discard}
-                      onClick={() => void clearStats([sessionId])}
-                    >{t('t42')}</button>
-                  </label>
-                ))}
-              </div>
-              <div className={CSS.footerRight} style={{ marginTop: '6px' }}>
-                <button
-                  type="button"
-                  className={CSS.discard}
-                  disabled={!Object.values(statsState.selected).some(Boolean)}
-                  onClick={() => void clearStats(Object.keys(statsState.selected).filter(id => statsState.selected[id]))}
-                >{t('t43')}</button>
-                <button
-                  type="button"
-                  className={CSS.discard}
-                  onClick={() => void clearStats(undefined)}
-                >{t('t44')}</button>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className={CSS.footer}>
-          {failed ? <span className={CSS.failed}>{t('t45')}</span> : null}
-          <div className={CSS.footerRight}>
-            <button
-              type="button"
-              className={CSS.discard}
-              disabled={!dirty || saving || !writable}
-              onClick={discard}
-            >{t('t46')}</button>
-            <button
-              type="button"
-              className={CSS.save}
-              disabled={!dirty || saving || !writable}
-              onClick={() => void save()}
+      {/* ── 拦截设置 ── */}
+      <details className={CSS.group}>
+        <summary className={CSS.groupHeader}>
+          <span className={CSS.groupTitle}>{t('t63')}</span>
+        </summary>
+        <div className={CSS.body}>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t32')}</label>
+            <select
+              className={CSS.select}
+              value={c.filterMode}
+              disabled={!writable}
+              onChange={(e) => update('filterMode', e.target.value as 'deny-list' | 'allow-list')}
             >
-              {saving ? t('t16') : t('t17')}
-            </button>
+              <option value="deny-list">{t('t33')}</option>
+              <option value="allow-list">{t('t34')}</option>
+            </select>
+            <p className={CSS.hint}>
+              {c.filterMode === 'deny-list'
+                ? t('t14')
+                : t('t15')}
+            </p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t35')}</label>
+            <input
+              type="text"
+              className={CSS.input}
+              value={c.tools}
+              disabled={!writable}
+              onChange={(e) => update('tools', e.target.value)}
+            />
+            <p className={CSS.hint}>{t('t36')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t37')}</label>
+            <textarea
+              className={CSS.textarea}
+              rows={3}
+              value={c.autoAllowPatterns}
+              disabled={!writable}
+              onChange={(e) => update('autoAllowPatterns', e.target.value)}
+            />
+            <p className={CSS.hint}>{t('t38')}</p>
+          </div>
+        </div>
+      </details>
+
+      {/* ── 模型设置 ── */}
+      <details className={CSS.group}>
+        <summary className={CSS.groupHeader}>
+          <span className={CSS.groupTitle}>{t('t64')}</span>
+        </summary>
+        <div className={CSS.body}>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t23')}</label>
+            <input
+              type="text"
+              className={CSS.input}
+              placeholder={t('t12')}
+              value={c.provider}
+              disabled={!writable}
+              onChange={(e) => update('provider', e.target.value)}
+            />
+            <p className={CSS.hint}>{t('t24')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t25')}</label>
+            <input
+              type="text"
+              className={CSS.input}
+              placeholder={t('t13')}
+              value={c.model}
+              disabled={!writable}
+              onChange={(e) => update('model', e.target.value)}
+            />
+            <p className={CSS.hint}>{t('t26')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t27')}</label>
+            <input
+              type="number"
+              className={CSS.input}
+              value={c.maxTokens}
+              disabled={!writable}
+              onChange={(e) => update('maxTokens', Number(e.target.value))}
+            />
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t28')}</label>
+            <input
+              type="number"
+              className={CSS.input}
+              value={c.timeoutMs}
+              disabled={!writable}
+              onChange={(e) => update('timeoutMs', Number(e.target.value))}
+            />
+            <p className={CSS.hint}>{t('t29')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t30')}</label>
+            <input
+              type="number"
+              className={CSS.input}
+              value={c.humanTimeoutMs}
+              disabled={!writable}
+              onChange={(e) => update('humanTimeoutMs', Number(e.target.value))}
+            />
+            <p className={CSS.hint}>{t('t31')}</p>
+          </div>
+        </div>
+      </details>
+
+      {/* ── 审核子代理 ── */}
+      <details className={CSS.group}>
+        <summary className={CSS.groupHeader}>
+          <span className={CSS.groupTitle}>{t('t65')}</span>
+        </summary>
+        <div className={CSS.body}>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t21')}</label>
+            <select
+              className={CSS.select}
+              value={c.reviewerPreset}
+              disabled={!writable}
+              onChange={(e) => update('reviewerPreset', e.target.value)}
+            >
+              {!presets.some(p => p.id === c.reviewerPreset) ? (
+                <option value={c.reviewerPreset}>{c.reviewerPreset}</option>
+              ) : null}
+              {presets.map(p => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <p className={CSS.hint}>{t('t22')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t56')}</label>
+            <input
+              type="number"
+              className={CSS.input}
+              value={c.contextTurns}
+              disabled={!writable}
+              onChange={(e) => update('contextTurns', Number(e.target.value))}
+            />
+            <p className={CSS.hint}>{t('t57')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t58')}</label>
+            <select
+              className={CSS.select}
+              value={c.includeModelOutput ? 'yes' : 'no'}
+              disabled={!writable}
+              onChange={(e) => update('includeModelOutput', e.target.value === 'yes')}
+            >
+              <option value="no">{t('t60')}</option>
+              <option value="yes">{t('t61')}</option>
+            </select>
+            <p className={CSS.hint}>{t('t59')}</p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t66')}</label>
+            <select
+              className={CSS.select}
+              value={c.includeSystemContext ? 'yes' : 'no'}
+              disabled={!writable}
+              onChange={(e) => update('includeSystemContext', e.target.value === 'yes')}
+            >
+              <option value="no">{t('t68')}</option>
+              <option value="yes">{t('t69')}</option>
+            </select>
+            <p className={CSS.hint}>{t('t67')}</p>
+          </div>
+        </div>
+      </details>
+
+      {/* ── 审批统计 ── */}
+      <details className={CSS.group}>
+        <summary className={CSS.groupHeader}>
+          <span className={CSS.groupTitle}>{t('t47')}</span>
+        </summary>
+        <div className={CSS.body}>
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t39')}</label>
+            {statsState.loading ? (
+              <p className={CSS.hint}>{t('t40')}</p>
+            ) : Object.keys(statsState.sessions).length === 0 ? (
+              <p className={CSS.hint}>{t('t41')}</p>
+            ) : (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '180px', overflowY: 'auto' }}>
+                  {Object.entries(statsState.sessions).map(([sessionId, stat]) => (
+                    <label key={sessionId} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--dsw-alias-label-primary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={!!statsState.selected[sessionId]}
+                        onChange={() => toggleSelect(sessionId)}
+                      />
+                      <span style={{ fontFamily: 'monospace' }}>{sessionId.slice(0, 8)}…</span>
+                      <span style={{ flex: 1, color: 'var(--dsw-alias-label-secondary)' }}>{t('t50')} {stat.total}</span>
+                      <button
+                        type="button"
+                        className={CSS.discard}
+                        onClick={() => void clearStats([sessionId])}
+                      >{t('t42')}</button>
+                    </label>
+                  ))}
+                </div>
+                <div className={CSS.footerRight} style={{ marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className={CSS.discard}
+                    disabled={!Object.values(statsState.selected).some(Boolean)}
+                    onClick={() => void clearStats(Object.keys(statsState.selected).filter(id => statsState.selected[id]))}
+                  >{t('t43')}</button>
+                  <button
+                    type="button"
+                    className={CSS.discard}
+                    onClick={() => void clearStats(undefined)}
+                  >{t('t44')}</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </details>
+
+      {/* ── 保存 ── */}
+      <div className={CSS.card}>
+        <div className={CSS.body}>
+          <div className={CSS.footer}>
+            {failed ? <span className={CSS.failed}>{t('t45')}</span> : null}
+            <div className={CSS.footerRight}>
+              <button
+                type="button"
+                className={CSS.discard}
+                disabled={!dirty || saving || !writable}
+                onClick={discard}
+              >{t('t46')}</button>
+              <button
+                type="button"
+                className={CSS.save}
+                disabled={!dirty || saving || !writable}
+                onClick={() => void save()}
+              >
+                {saving ? t('t16') : t('t17')}
+              </button>
+            </div>
           </div>
         </div>
       </div>
