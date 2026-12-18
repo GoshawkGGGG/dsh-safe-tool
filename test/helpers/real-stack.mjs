@@ -42,10 +42,10 @@ export async function waitFor(fn, ms = 3000) {
 }
 
 /** A minimal live agent shape the approval path reads. */
-export function fakeAgent(id, cwd) {
+export function fakeAgent(id, cwd, meta) {
   return {
     id,
-    session: { id, header: { id, cwd } },
+    session: { id, header: { id, cwd, ...(meta?.origin !== undefined ? { origin: meta.origin } : {}), ...(meta?.agentPreset !== undefined ? { agentPreset: meta.agentPreset } : {}) } },
     options: { provider: 'ai', model: 'glm-5.3-flash' },
     model: { current: () => undefined },
   }
@@ -170,7 +170,7 @@ export async function withRealStack(t, { home, structured, config } = {}) {
   const agents = {
     create: async (opts) => {
       if (typeof opts.setup === 'function') await opts.setup(root)
-      const handle = { agent: fakeAgent(opts.sessionId, reviewWorkspace), dispose: async () => {} }
+      const handle = { agent: fakeAgent(opts.sessionId, reviewWorkspace, opts.meta), dispose: async () => {} }
       parentHandles.push(handle)
       agentStore.set(opts.sessionId, handle.agent)
       return handle
@@ -180,7 +180,7 @@ export async function withRealStack(t, { home, structured, config } = {}) {
       if (agentStore.has(opts.resumeSessionId) && agents.failResumeWhenRegistered) {
         throw new Error(`agent "${opts.resumeSessionId}" is already registered`)
       }
-      const handle = { agent: fakeAgent('dsh-safe-tool-reviewer-parent', reviewWorkspace), dispose: async () => {} }
+      const handle = { agent: fakeAgent('dsh-safe-tool-reviewer-parent', reviewWorkspace, opts.meta), dispose: async () => {} }
       parentHandles.push(handle)
       agentStore.set(opts.resumeSessionId, handle.agent)
       return handle
@@ -234,6 +234,9 @@ export async function withRealStack(t, { home, structured, config } = {}) {
   root.plugin(collaborators)
 
   const plugin = await import(BUNDLE)
+  // Volatile fields: schemastery wraps raw values into `{ get(), [write]() }`
+  // references during Config validation. Tests flip the validated reference
+  // directly via the cosmokit write symbol (see `flipDeleteReviewerSessions`).
   root.plugin(plugin, {
     enabled: true,
     provider: undefined,
@@ -247,7 +250,6 @@ export async function withRealStack(t, { home, structured, config } = {}) {
     deleteReviewerSessions: true,
     reviewerPreset: 'minimal',
     sessions: {},
-    // Applied last: a test that overrides one field must actually win.
     ...(config ?? {}),
   })
 
@@ -256,10 +258,31 @@ export async function withRealStack(t, { home, structured, config } = {}) {
   const ready = await waitFor(() => root.get('webServer') !== undefined && calls.bridgeRoutes.length >= 3)
   assert.ok(ready, 'the plugin became active and registered its bridge routes')
 
+  // Flip `deleteReviewerSessions` on the running fiber's validated config.
+  // The loader does this via `_commitVolatile`; tests use the same symbol.
+  const WRITE = Symbol.for('cosmokit.volatile.write')
+  const flipDeleteReviewerSessions = (value) => {
+    // `root.registry.get(plugin)` resolves the runtime by the plugin's apply
+    // function identity; the runtime holds the live fiber(s).
+    const runtime = root.registry.get(plugin)
+    if (!runtime) throw new Error('dsh-safe-tool runtime not registered')
+    // DisposableList is array-like: iterate to find the live fiber.
+    let fiber
+    for (const f of runtime.fibers) { fiber = f; break }
+    if (!fiber) throw new Error('dsh-safe-tool has no live fiber')
+    const effective = fiber.effectiveConfig
+    if (effective?.deleteReviewerSessions?.[WRITE]) {
+      effective.deleteReviewerSessions[WRITE](value)
+    } else {
+      throw new Error('volatile reference not found on effectiveConfig')
+    }
+  }
+
   return {
     root,
     calls,
     agents,
+    flipDeleteReviewerSessions,
     settings,
     reviewWorkspace,
     sessionRootDir,

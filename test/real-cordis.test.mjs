@@ -68,6 +68,70 @@ test('real cordis: a settled review writes one tally op to the plugin entry docu
   await stack.teardown()
 })
 
+test('real cordis: the full deleteReviewerSessions flip sequence stays consistent', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-flip-'))
+  const stack = await withRealStack(t, { home, config: { deleteReviewerSessions: false } })
+
+  // ── Step 1: keep mode (deleteReviewerSessions=false) ──
+  // The parent must be visible, attached to the workspace, and review children
+  // must persist.
+  const exec1 = {
+    name: 'bash',
+    arguments: { command: 'echo step1' },
+    agent: fakeAgent('sess-flip-1', '/workspaces/main'),
+    signal: new AbortController().signal,
+  }
+  await stack.root.waterfall(stack.root, 'tools/pre-execute', exec1, () => Promise.resolve({ kind: 'allow' }))
+
+  const spec1 = stack.calls.startActivation.at(-1)
+  assert.equal(String(spec1.parent.session.id), 'dsh-safe-tool-reviewer-parent')
+  assert.equal(spec1.parent.session.header.origin, undefined, 'visible parent has no subagent origin')
+  assert.ok(stack.calls.childArtifactDirs.length > 0, 'review child persisted')
+
+  // ── Step 2: flip to delete mode (deleteReviewerSessions=true) ──
+  stack.flipDeleteReviewerSessions(true)
+  const exec2 = {
+    name: 'bash',
+    arguments: { command: 'echo step2' },
+    agent: fakeAgent('sess-flip-2', '/workspaces/main'),
+    signal: new AbortController().signal,
+  }
+  await stack.root.waterfall(stack.root, 'tools/pre-execute', exec2, () => Promise.resolve({ kind: 'allow' }))
+
+  // The parent must be hidden (origin=subagent) and review children deleted.
+  const spec2 = stack.calls.startActivation.at(-1)
+  assert.equal(String(spec2.parent.session.id), 'dsh-safe-tool-reviewer-parent')
+  assert.equal(spec2.parent.session.header.origin, 'subagent', 'hidden parent carries subagent origin')
+  // The previous kept child must be gone.
+  const fs = await import('node:fs')
+  const { join: pathJoin } = await import('node:path')
+  const sessionRoot = stack.sessionRootDir
+  const projectDir = fs.readdirSync(sessionRoot).find(d => d.includes('safe-tool-log'))
+  if (projectDir) {
+    const children = fs.readdirSync(pathJoin(sessionRoot, projectDir))
+      .filter(d => d !== 'dsh-safe-tool-reviewer-parent')
+    assert.equal(children.length, 0, 'no leftover review children after flip to delete')
+  }
+
+  // ── Step 3: flip back to keep mode (deleteReviewerSessions=false) ──
+  stack.flipDeleteReviewerSessions(false)
+  const exec3 = {
+    name: 'bash',
+    arguments: { command: 'echo step3' },
+    agent: fakeAgent('sess-flip-3', '/workspaces/main'),
+    signal: new AbortController().signal,
+  }
+  await stack.root.waterfall(stack.root, 'tools/pre-execute', exec3, () => Promise.resolve({ kind: 'allow' }))
+
+  // The parent must be visible again, and the review child must persist.
+  const spec3 = stack.calls.startActivation.at(-1)
+  assert.equal(String(spec3.parent.session.id), 'dsh-safe-tool-reviewer-parent')
+  assert.equal(spec3.parent.session.header.origin, undefined, 'visible parent restored')
+  assert.ok(stack.calls.childArtifactDirs.length > 1, 'new review child persisted')
+
+  await stack.teardown()
+})
+
 test('real cordis: a live leftover parent agent is reused after an entry reload race', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-cordis-reload-'))
   const stack = await withRealStack(t, { home, config: { deleteReviewerSessions: false } })

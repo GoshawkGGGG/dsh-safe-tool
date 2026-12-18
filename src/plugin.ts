@@ -364,6 +364,18 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
   }
 
   /**
+   * Whether a create/resume rejection means the fixed id is already occupied.
+   * The platform uses `SessionAlreadyExistsError` (jsonl/sqlite backends) for
+   * both a durable log on disk and an in-process pending write that has not
+   * drained yet.
+   */
+  function isSessionAlreadyExists(error: unknown): boolean {
+    return error instanceof Error
+      && (error.name === 'SessionAlreadyExistsError'
+        || /already exists/.test(error.message))
+  }
+
+  /**
    * Whether a stored review-parent session already carries the exact creation
    * configuration this call asks for. Any difference (visibility, preset, or
    * working directory) means the stored session cannot be reused as-is.
@@ -421,9 +433,12 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
           // Best-effort: the registry clears the id on teardown.
         }
         // Flipping visible → invisible switches to "delete review records";
-        // drop the subagent sessions that accumulated while it was visible.
+        // drop the subagent sessions that accumulated while it was visible,
+        // and the now-memberless workspace row itself — an empty group left
+        // in the sidebar is indistinguishable from a leak.
         if (wasVisible && !visible) {
           await cleanupReviewerSessions()
+          await deleteReviewWorkspace(ctx, reviewerWorkspaceDir)
         }
       }
       // Shared creation/resume composition: mount the reviewer preset.
@@ -485,6 +500,10 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
               seed: visible ? emptyTurnSeed() : undefined,
               agentOptions: {},
               setup,
+            }).then(handle => {
+              return handle
+            }).catch(err => {
+              throw err
             })
       } catch (error) {
         // The reload race can also surface as a rejection from resume/create
@@ -496,6 +515,23 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
         }).get?.(REVIEWER_PARENT_SESSION)
         if (live !== undefined && stored !== undefined) {
           handle = { agent: live, dispose: async () => {} }
+        } else if (stored === undefined && isSessionAlreadyExists(error)) {
+          // A leftover log under the fixed id (a ghost from a past run, or a
+          // dispose drain that raced this deletion) blocks `create` before
+          // the fixed id can be reused. Remove the artifact once and retry —
+          // a second failure propagates to the review path's fallback.
+          await removeReviewerSession(ctx, { id: REVIEWER_PARENT_SESSION, cwd: reviewerWorkspaceDir })
+          handle = await agents.create({
+            sessionId: REVIEWER_PARENT_SESSION,
+            meta: {
+              cwd: reviewerWorkspaceDir,
+              agentPreset: presetId,
+              ...(visible ? {} : { origin: 'subagent' }),
+            },
+            seed: visible ? emptyTurnSeed() : undefined,
+            agentOptions: {},
+            setup,
+          })
         } else {
           // Reported once, at the fallback site in the review path.
           throw error
@@ -1206,6 +1242,29 @@ async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorksp
   } | undefined
   if (typeof titles?.rename === 'function' && titles?.get?.(agent.session)?.title !== REVIEWER_PARENT_TITLE) {
     await titles.rename(agent.session, REVIEWER_PARENT_TITLE)
+  }
+}
+
+/**
+ * Delete the review workspace row when the plugin switches to delete mode.
+ *
+ * The registry keeps workspace records independently of their members: an
+ * emptied group still lists in the sidebar, which reads as a leftover. The
+ * flip back to keep mode recreates the row through `decorateReviewerParent`,
+ * so removing it here loses nothing.
+ */
+async function deleteReviewWorkspace(ctx: Context, reviewerWorkspaceDir: string): Promise<void> {
+  try {
+    const registry = ctx.get('workspaceRegistry', false) as {
+      resolveByPath?: (path: string) => Promise<{ id?: unknown } | undefined>
+      deleteKnown?: (id: string) => Promise<boolean>
+    } | undefined
+    if (typeof registry?.resolveByPath !== 'function' || typeof registry?.deleteKnown !== 'function') return
+    const workspace = await registry.resolveByPath(reviewerWorkspaceDir)
+    const id = workspace?.id
+    if (typeof id === 'string' && id.length > 0) await registry.deleteKnown(id)
+  } catch {
+    // Best-effort: an unremoved row only costs a stale sidebar group.
   }
 }
 

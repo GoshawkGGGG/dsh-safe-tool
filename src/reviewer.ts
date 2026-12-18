@@ -33,8 +33,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 // contract change into a compile error instead of a runtime TypeError.
 import type { SubagentActivation, SubagentActivationSpec, SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import type { ReviewDecision } from './types.ts'
 
 export interface ReviewerRequest {
@@ -148,6 +148,20 @@ function sessionRoot(ctx: Context): string | undefined {
  * `session/disposed`, so a disposed review subagent would otherwise leave a
  * ghost row in the sidebar session list.
  *
+ * Ordering against the platform's fire-and-forget dispose writes is the
+ * load-bearing part: the jsonl backend reacts to `session/disposed` by
+ * starting a writer close that nothing in the dispose chain awaits, and that
+ * close MATERIALIZES the log — `mkdir` + publish — when the session had not
+ * yet reached storage. A delete that runs while that close is still draining
+ * is undone: the late materialize re-creates the session directory after the
+ * removal, leaving a ghost that still lists in the sidebar (and, for the
+ * fixed-id review parent, makes the next `create` under that id throw
+ * `SessionAlreadyExistsError`). A plain fixed delay cannot close that
+ * window, so the removal instead JOINS the platform's own completion seam:
+ * `sessionPersistence.open(id, 'read')` awaits the writer's `closeCompletion`
+ * promise — the backend's documented drain barrier — before anything is
+ * removed.
+ *
  * Best-effort: any failure is swallowed, leaving the record behind rather
  * than failing the review.
  */
@@ -158,10 +172,21 @@ export async function removeReviewerSession(
   const id = String(target.id)
   if (id.length === 0) return
 
-  // Wait for the disposal-time writes to settle: both session-persistence
-  // (`session/disposed` → retire → flush) and the projection cache
-  // (`session/disposed` → write) drain on the fire-and-forget dispose path.
+  // Let the `session/disposed` handlers start their (unawaited) writer close,
+  // then join its completion through the backend's own read-open barrier.
   await settle(DELETE_SETTLE_DELAY_MS)
+  const persistence = ctx.get('sessionPersistence', false) as {
+    open?: (id: string, access: 'read') => Promise<{ close?: () => Promise<unknown> }>
+  } | undefined
+  if (typeof persistence?.open === 'function') {
+    try {
+      const handle = await persistence.open(id, 'read')
+      await handle.close?.().catch(() => {})
+    } catch {
+      // No stored log (never materialized) or none left to drain — either
+      // way there is nothing to wait for.
+    }
+  }
 
   // 1. Remove the session's persistence artifact directories.
   //
@@ -175,14 +200,25 @@ export async function removeReviewerSession(
     if (root === undefined) {
       ctx.logger('dsh-safe-tool').warn('the session backend exposes no root; the review session artifact was left on disk')
     } else {
+      // Both layouts are removed inside a realpath-checked root: a symlinked
+      // artifact directory must never turn the removal into a delete outside
+      // session storage.
+      const rootReal = realpathSync(root)
+      const removeInside = (candidate: string): void => {
+        if (!existsSync(candidate)) return
+        const real = realpathSync(candidate)
+        if (real !== rootReal && !real.startsWith(rootReal + sep)) {
+          throw new Error(`refusing to remove '${candidate}': it resolves outside the session root`)
+        }
+        rmSync(real, { recursive: true, force: true })
+      }
       const idSegment = encodeSegment(id)
       // Current layout: nested under the project directory.
-      const current = target.cwd === undefined
+      removeInside(target.cwd === undefined
         ? join(root, '_no-cwd', idSegment)
-        : join(root, projectKey(target.cwd), idSegment)
-      rmSync(current, { recursive: true, force: true })
+        : join(root, projectKey(target.cwd), idSegment))
       // Legacy (0.1.x) layout: directly under the root.
-      rmSync(join(root, idSegment), { recursive: true, force: true })
+      removeInside(join(root, idSegment))
     }
   } catch (error) {
     // Best-effort: a transient lock or race leaves the record behind.
@@ -203,6 +239,31 @@ export async function removeReviewerSession(
   } catch {
     // Best-effort: the cache is never an authority, so a stale ghost row only
     // costs a discarded cold read, not correctness.
+  }
+  // The domain's write-behind persists rows asynchronously and a headless run
+  // has no domain at all while the files live on from a web run, so the
+  // per-record artifact and the index row are also removed at the file level
+  // (the same scrub dsh-session-archive performs from outside the process).
+  try {
+    const root = sessionRoot(ctx)
+    if (root !== undefined) {
+      const storageDir = join(dirname(root), 'storages')
+      const record = join(storageDir, 'session_projcache', 'sessions', `${id}.json`)
+      if (existsSync(record)) rmSync(record, { force: true })
+      const indexPath = join(storageDir, 'session_projcache.json')
+      if (existsSync(indexPath)) {
+        const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+          tables?: { sessions?: Record<string, unknown> }
+        }
+        const sessions = parsed.tables?.sessions
+        if (sessions !== undefined && Object.prototype.hasOwnProperty.call(sessions, id)) {
+          delete sessions[id]
+          writeFileSync(indexPath, JSON.stringify(parsed))
+        }
+      }
+    }
+  } catch {
+    // Best-effort: file-level scrubbing only covers cache ghosts.
   }
 }
 
