@@ -312,7 +312,7 @@ async function bootstrap(t, { home, config: configOverrides = {} }) {
     create: async (opts) => {
       calls.agentsCreate.push(opts)
       await runSetup(opts)
-      return { agent: fakeAgent(opts.sessionId, opts.meta?.cwd), dispose: async () => {} }
+      return { agent: fakeAgent(opts.sessionId, opts.meta?.cwd, opts.meta), dispose: async () => {} }
     },
     resume: async (opts) => {
       calls.agentsResume.push(opts)
@@ -929,9 +929,57 @@ test('dedicated reviewer parent is created once with the right meta', async (t) 
   assert.equal(opts.sessionId, 'dsh-safe-tool-reviewer-parent')
   assert.equal(opts.meta.cwd, ctx.REVIEWER_WORKSPACE)
   assert.equal(opts.meta.agentPreset, 'minimal')
-  assert.equal(opts.meta.origin, 'subagent', 'hidden parent when records are deleted')
+  // The hidden parent is hidden by being blank, NEVER by `origin`:
+  // dsh-subagent refuses an `origin: 'subagent'` agent as a spawn root.
+  assert.equal(opts.meta.origin, undefined, 'the parent never claims subagent ownership')
   assert.equal(opts.seed, undefined, 'no seed in hidden mode')
   assert.deepEqual(calls.mount, ['minimal'], 'preset mounted in setup')
+})
+
+test('the review parent can act as a spawn root in both modes', async (t) => {
+  // The platform refuses an `origin: 'subagent'` agent as a spawn root
+  // (dsh-subagent's rootOf: "agent has no active runtime owner"), because
+  // such a session belongs to the subagent routing. Model that rule here and
+  // let the review path exercise it in BOTH visibility modes.
+  for (const deleteReviewerSessions of [true, false]) {
+    const home = mkdtempSync(join(tmpdir(), 'dshst-root-'))
+    const { ctx, calls } = await bootstrap(t, { home, config: { deleteReviewerSessions } })
+    const spawnErrors = []
+    ctx.services.get('subagents').startActivation = async (spec) => {
+      const origin = spec.parent.session.header.origin
+      if (origin === 'subagent') {
+        spawnErrors.push('agent has no active runtime owner')
+        throw new Error('agent has no active runtime owner')
+      }
+      calls.startActivation.push(spec)
+      return {
+        childId: 'child-root',
+        result: Promise.resolve({ output: [], structured: { approve: true, reason: 'ok' }, stopReason: 'completed' }),
+        dispose: async () => {},
+      }
+    }
+    const verdict = await preExecute(ctx, makeExec(fakeAgent('sess-root', '/w')))
+    assert.deepEqual(spawnErrors, [], `the parent is a spawn root (delete=${deleteReviewerSessions})`)
+    assert.equal(verdict.kind, 'allow', `the review approves (delete=${deleteReviewerSessions})`)
+  }
+})
+
+test('the hidden mode never creates the review workspace', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-ws-'))
+  const { ctx } = await bootstrap(t, { home, config: { deleteReviewerSessions: true } })
+  const created = []
+  const deleted = []
+  ctx.services.set('workspaceRegistry', {
+    create: async (path, title) => {
+      created.push([path, title])
+      return { id: 'ws-1', title, setTitle: async () => {}, attachSession: async () => {} }
+    },
+    resolveByPath: async () => ({ id: 'ws-1' }),
+    deleteKnown: async (id) => { deleted.push(id); return true },
+  })
+  await preExecute(ctx, makeExec(fakeAgent('sess-ws', '/w')))
+  assert.deepEqual(created, [], 'no empty review group is created in delete mode')
+  assert.deepEqual(deleted, ['ws-1'], 'a leftover review group is removed in delete mode')
 })
 
 // ─── Stats domain & disposal ────────────────────────────────────

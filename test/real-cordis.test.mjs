@@ -98,10 +98,21 @@ test('real cordis: the full deleteReviewerSessions flip sequence stays consisten
   }
   await stack.root.waterfall(stack.root, 'tools/pre-execute', exec2, () => Promise.resolve({ kind: 'allow' }))
 
-  // The parent must be hidden (origin=subagent) and review children deleted.
+  // The parent must stay a spawn-capable root: an `origin: 'subagent'`
+  // session belongs to the platform's subagent routing and is refused as a
+  // spawn root ("agent has no active runtime owner"). The hidden parent is
+  // hidden by being blank instead.
   const spec2 = stack.calls.startActivation.at(-1)
   assert.equal(String(spec2.parent.session.id), 'dsh-safe-tool-reviewer-parent')
-  assert.equal(spec2.parent.session.header.origin, 'subagent', 'hidden parent carries subagent origin')
+  assert.equal(spec2.parent.session.header.origin, undefined, 'the hidden parent claims no subagent ownership')
+  // The platform refuses an `origin: 'subagent'` agent as a spawn root; the
+  // flipped parent must therefore stay spawnable (this is the state that
+  // produced "agent has no active runtime owner" in the field).
+  assert.notEqual(
+    spec2.parent.session.header.origin,
+    'subagent',
+    'the flipped parent can still act as a spawn root',
+  )
   // The previous kept child must be gone.
   const fs = await import('node:fs')
   const { join: pathJoin } = await import('node:path')

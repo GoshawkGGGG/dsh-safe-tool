@@ -379,16 +379,57 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
    * Whether a stored review-parent session already carries the exact creation
    * configuration this call asks for. Any difference (visibility, preset, or
    * working directory) means the stored session cannot be reused as-is.
+   *
+   * Visibility is blankness, not origin: the visible parent carries an empty
+   * turn (the GUI shows non-blank sessions), the hidden one carries none (the
+   * GUI hides blank sessions). A stored parent that still carries the old
+   * `origin: 'subagent'` marker never matches — it cannot spawn children, so
+   * it is discarded and recreated.
    */
   function parentConfigMatches(
     h: SessionHeader,
     visible: boolean,
     presetId: string,
     cwd: string,
+    storedHasTurn: boolean,
   ): boolean {
-    return (h.origin === 'subagent') === !visible
+    return h.origin === undefined
+      && storedHasTurn === visible
       && h.agentPreset === presetId
       && h.cwd === cwd
+  }
+
+  /**
+   * Whether the stored review-parent session has run a turn.
+   *
+   * Blankness is the platform's own definition (the `sessionListMetadata`
+   * projection flips `blank` to false on the first `turn/start`), and it is
+   * what the GUI filters on — so it is also what decides whether a stored
+   * parent is the visible one or the hidden one.
+   */
+  async function storedParentHasTurn(ctx: Context, id: string): Promise<boolean> {
+    try {
+      const persistence = ctx.get('sessionPersistence', false) as {
+        open?: (id: string, access: 'read') => Promise<{
+          read?: () => Promise<{ events?: unknown }>
+          close?: () => Promise<unknown>
+        }>
+      } | undefined
+      if (typeof persistence?.open !== 'function') return false
+      const handle = await persistence.open(id, 'read')
+      try {
+        const view = await handle.read?.()
+        const events = Array.isArray((view as { events?: unknown } | undefined)?.events)
+          ? (view as { events: unknown[] }).events
+          : []
+        return events.some(event => (event as { type?: unknown } | undefined)?.type === 'turn/start')
+      } finally {
+        await handle.close?.().catch(() => {})
+      }
+    } catch {
+      // An unreadable log is treated as blank: the parent is then rebuilt.
+      return false
+    }
   }
 
   // Cached reviewer parent: the handle owns `dispose` (the registry returns a
@@ -402,8 +443,10 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
    * `visible` mirrors `!deleteReviewerSessions`: when the caller keeps review
    * subagent sessions, the parent must be a normal, non-blank session so it
    * shows in the session list as the entry point to inspect those subagents.
-   * When the caller deletes them, the parent stays an `origin: 'subagent'`,
-   * blank session that remains hidden (the current behaviour).
+   * When the caller deletes them, the parent stays a blank session (no turn),
+   * which the GUI hides — blankness, not a session origin, because an
+   * `origin: 'subagent'` session belongs to the platform's subagent routing
+   * and can never act as a spawn root.
    *
    * The parent is a singleton under a fixed id, reused across calls and across
    * restarts: a stored session carrying this exact configuration is resumed,
@@ -450,7 +493,10 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       }
 
       let stored = await storedReviewerParentHeader()
-      if (stored !== undefined && !parentConfigMatches(stored, visible, presetId, reviewerWorkspaceDir)) {
+      const storedHasTurn = stored === undefined
+        ? false
+        : await storedParentHasTurn(ctx, REVIEWER_PARENT_SESSION)
+      if (stored !== undefined && !parentConfigMatches(stored, visible, presetId, reviewerWorkspaceDir, storedHasTurn)) {
         // Stale config (visibility flip, preset change, or moved workspace):
         // the parent's session is empty, so discarding it loses no history.
         await detachReviewerWorkspaceMember(ctx, String(stored.id))
@@ -495,7 +541,12 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
               meta: {
                 cwd: reviewerWorkspaceDir,
                 agentPreset: presetId,
-                ...(visible ? {} : { origin: 'subagent' }),
+                // NO `origin`: a session carrying `origin: 'subagent'` belongs to
+                // the platform's subagent routing, and dsh-subagent refuses such
+                // an agent as a spawn root ("agent has no active runtime
+                // owner"). The hidden parent is hidden by being BLANK instead
+                // (the GUI hides blank sessions); the visible parent carries an
+                // empty turn and is grouped in the review workspace.
               },
               seed: visible ? emptyTurnSeed() : undefined,
               agentOptions: {},
@@ -526,7 +577,6 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
             meta: {
               cwd: reviewerWorkspaceDir,
               agentPreset: presetId,
-              ...(visible ? {} : { origin: 'subagent' }),
             },
             seed: visible ? emptyTurnSeed() : undefined,
             agentOptions: {},
@@ -1210,6 +1260,13 @@ const REVIEWER_PARENT_TITLE = '审核主代理'
  * services are optional mounts — callers degrade to an unnamed session.
  */
 async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorkspaceDir: string, visible: boolean): Promise<void> {
+  if (!visible) {
+    // Hidden mode: the parent is blank (no turn) and the GUI hides it, so the
+    // group must not exist either — an empty group reads as a leftover, and
+    // recreating it here would undo the flip that removed it.
+    await deleteReviewWorkspace(ctx, reviewerWorkspaceDir)
+    return
+  }
   const registry = ctx.get('workspaceRegistry', false) as {
     create?: (path: string, title?: string) => Promise<{
       title?: string
@@ -1230,9 +1287,8 @@ async function decorateReviewerParent(ctx: Context, agent: Agent, reviewerWorksp
     // create/fork path when the REQUEST names a workspace), and `create`
     // always starts with an empty membership — so the parent must be
     // attached explicitly or the group stays empty and the session shows
-    // under "未分组". Only the visible parent joins the group; the hidden
-    // delete-mode parent must not surface in the sidebar.
-    if (visible && workspace !== undefined && typeof workspace.attachSession === 'function') {
+    // under "未分组".
+    if (workspace !== undefined && typeof workspace.attachSession === 'function') {
       await workspace.attachSession(String(agent.session.id))
     }
   }
