@@ -84,9 +84,6 @@ importers:
       '@deepseek-ai/dsh-settings':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(7a7823237d28dc78419060783490f8ba)
-      '@deepseek-ai/dsh-subagent':
-        specifier: 0.3.0-rc.2
-        version: 0.3.0-rc.2(e5a8f84de05e0debf571c233e22061f6)
       '@deepseek-ai/dsh-system-prompt':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(2fd9d83b33af2935d20126afde053e73)

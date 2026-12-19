@@ -2,10 +2,15 @@
 /**
  * Build script for dsh-safe-tool plugin.
  *
- * 1. pnpm install (all @deepseek-ai/* packages resolve from the registry).
- * 2. Build the server bundle (bundles @deepseek-ai/* deps except dsh-subagent).
- * 3. Build the client bundle.
- * 4. Assemble lib/.
+ * 1. Build the server bundle (every @deepseek-ai/* package is bundled, so the
+ *    shipped plugin resolves no host package at runtime).
+ * 2. Build the client bundle.
+ * 3. Assemble lib/.
+ *
+ * The script never installs dependencies: `prepare` runs it, and a `prepare`
+ * script that installed would call itself again. pnpm installs the
+ * dependencies before it runs `prepare`, both in a working checkout and while
+ * it prepares a git-hosted package for installation.
  */
 
 import { execSync } from 'node:child_process'
@@ -26,9 +31,6 @@ function run(cmd, cwd = PROJECT_DIR) {
   console.log(`[build] $ ${cmd}`)
   execSync(cmd, { cwd, stdio: 'inherit' })
 }
-
-console.log('[build] Installing project dependencies...')
-run('pnpm install --frozen-lockfile=false')
 
 console.log('[build] Building server bundle...')
 run('bash node_modules/.bin/tsdown --config tsdown.config.ts')

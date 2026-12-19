@@ -1,6 +1,11 @@
 # Insert the AI approval plugin into the dsh plugin tree.
 # Add this bundle to your profile with:
 #   dsh plugin --profile <name> add dsh-safe-tool
+#
+# The review-record switch (deleteReviewRecords) carries no value here on
+# purpose: the plugin defaults to "delete the record", and a profile that
+# still carries the older `deleteReviewerSessions` field keeps that choice
+# until the user saves the new setting.
 
 - insert:
     - id: dsh-safe-tool
@@ -14,5 +19,3 @@
           - 'bash'
           - 'write'
         autoAllowPatterns: []
-        deleteReviewerSessions: true
-        reviewerPreset: 'minimal'

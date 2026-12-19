@@ -115,7 +115,7 @@ function loadClientModule() {
   return def.factory(requireShim)
 }
 
-/** Count fetch calls; serves the plugin bridge + presets endpoints. */
+/** Count fetch calls; serves the plugin bridge endpoints. */
 function installFetchCounter() {
   const state = { urls: [] }
   globalThis.fetch = async (url) => {
@@ -124,8 +124,35 @@ function installFetchCounter() {
     if (u.endsWith('/stats-list')) {
       return { json: async () => ({ ok: true, sessions: { s1: { total: 1, approved: 1, denied: 0, errorDenied: 0 } } }) }
     }
-    if (u.endsWith('/list-presets')) {
-      return { json: async () => ({ ok: true, presets: [{ id: 'minimal', name: 'minimal', description: '' }] }) }
+    if (u.endsWith('/reviews-list')) {
+      return {
+        json: async () => ({
+          ok: true,
+          records: [{
+            id: 'r-1',
+            time: Date.now(),
+            sessionId: 'sess-1',
+            tool: 'bash',
+            arguments: '{"command":"ls -la"}',
+            approve: true,
+            fallback: false,
+            reason: '安全',
+            source: 'ai',
+            durationMs: 12,
+          }],
+        }),
+      }
+    }
+    if (u.endsWith('/reviews-summary')) {
+      return {
+        json: async () => ({
+          ok: true,
+          sessions: [{ sessionId: 's1', count: 3, latest: Date.now() }],
+        }),
+      }
+    }
+    if (u.endsWith('/git-versions')) {
+      return { json: async () => ({ ok: true, versions: [] }) }
     }
     return { json: async () => ({ ok: true }) }
   }
@@ -168,7 +195,8 @@ React.__testStore = nodeRequire('@deepseek-ai/dsh-client-store').createSnapshotS
 const READY_CONFIG = {
   enabled: true, provider: '', model: '', maxTokens: 2048, timeoutMs: 30000,
   humanTimeoutMs: 30000, filterMode: 'deny-list', tools: ['bash', 'write'],
-  autoAllowPatterns: [], deleteReviewerSessions: true, reviewerPreset: 'minimal',
+  autoAllowPatterns: [], deleteReviewRecords: true,
+  reviewRecordLimit: 500, reviewRecordMaxBytes: 0, reviewRecordRetention: 'on-session-delete',
   // The tallies live in the same settings document; the card must ignore them.
   sessions: { 'sess-1': { total: 2, approved: 1, denied: 1, errorDenied: 0 } },
 }
@@ -197,13 +225,20 @@ async function mount(ms, pick, props, configForm) {
       listeners.set(event, set)
       return () => set.delete(listener)
     },
+    pluginManager: { listBundles: async () => ({ ok: true, value: [] }) },
   }
   const emitForwarded = (event, ...args) => {
     for (const listener of listeners.get(event) ?? []) listener(...args)
   }
   const fakeCtx = {
     slots: {
-      inject: (slot, cb) => live.push({ slot, cb }),
+      inject: (slot, cb) => {
+        live.push({ slot, cb })
+        return () => {
+          const index = live.findIndex(entry => entry.slot === slot && entry.cb === cb)
+          if (index >= 0) live.splice(index, 1)
+        }
+      },
       register: (spec, component) => ({ spec, component }),
     },
 
@@ -264,17 +299,12 @@ test('settings card does not storm the Host with requests on mount', async () =>
   )
   try {
     const statsCalls = mounted.counter.urls.filter(u => u.endsWith('/stats-list'))
-    const presetCalls = mounted.counter.urls.filter(u => u.endsWith('/list-presets'))
     assert.ok(
       statsCalls.length <= 3,
       `stats-list must be fetched a bounded number of times, got ${statsCalls.length} in 1s`,
     )
     assert.ok(
-      presetCalls.length <= 3,
-      `list-presets must be fetched a bounded number of times, got ${presetCalls.length} in 1s`,
-    )
-    assert.ok(
-      mounted.counter.urls.length <= 6,
+      mounted.counter.urls.length <= 3,
       `total Host requests must stay tiny, got ${mounted.counter.urls.length} in 1s`,
     )
   } finally {
@@ -299,7 +329,7 @@ test('saving the settings card does not storm the Host with requests', async () 
     const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
 
     // Dirty the draft through a real field, then save.
-    const toggle = [...globalThis.document.querySelectorAll('button')].find(b => /已启用|已禁用/.test(b.textContent ?? ''))
+    const toggle = [...globalThis.document.querySelectorAll('button[role="switch"]')][0]
     assert.ok(toggle, 'enable switch rendered')
     click(toggle)
     await new Promise(r => setTimeout(r, 30))
@@ -310,7 +340,7 @@ test('saving the settings card does not storm the Host with requests', async () 
     await new Promise(r => setTimeout(r, 400))
 
     assert.equal(mutations, 1, 'exactly one write for one save')
-    assert.equal(savedOps.length, 14, 'only the 14 user fields are written')
+    assert.equal(savedOps.length, 17, 'only the 17 user fields are written')
     assert.ok(
       !savedOps.some(op => op.path[0] === 'sessions'),
       'the card never writes the tallies field it does not own',
@@ -320,6 +350,68 @@ test('saving the settings card does not storm the Host with requests', async () 
       after - before <= 3,
       `a save must not storm the Host: ${after - before} requests in 400ms after Save`,
     )
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the card lists the counters and the records of a session together', async () => {
+  // The trail and the counters describe the same reviews, so the plugin page
+  // shows them in one row and clears them with one action.
+  const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: makePageForm(READY_CONFIG) })
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /审批统计与审核记录/, 'the combined manager is rendered')
+    assert.match(html, /总计/, 'the counters are listed')
+    assert.match(html, /审核记录/, 'the records are listed')
+    assert.match(html, /s1/, 'the session is listed')
+    assert.ok(
+      mounted.counter.urls.some(url => url.endsWith('/reviews-summary')),
+      'the manager reads the stored records',
+    )
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the timeout fields are edited in seconds and stored in milliseconds', async () => {
+  // The review timeout is chosen in seconds (no model answers in single-digit
+  // milliseconds), so the editor divides by 1000 to display and multiplies by
+  // 1000 to store; the profile keeps its ms semantics either way.
+  let savedOps
+  const pageForm = {
+    state: { status: 'ready', value: READY_CONFIG, base: undefined, user: undefined, revision: 7, writable: true },
+    mutate: async (ops) => { savedOps = ops; return true },
+  }
+  const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: pageForm })
+  try {
+    const inputs = [...globalThis.document.querySelectorAll('input[type="number"]')]
+    const timeoutInput = inputs.find(el => el.value === '30')
+    assert.ok(timeoutInput, 'the stored 30000 ms renders as 30 seconds')
+    assert.equal(inputs.filter(el => el.value === '30').length, 2, 'both timeouts render as seconds')
+
+    // React 19 ships no Simulate, and a synthetic 'input' Event dispatched in
+    // jsdom does not trip React's value-tracker change detection; the reliable
+    // way to exercise this path is to invoke the fiber's own onChange prop,
+    // which is exactly what a real edit reaches it through.
+    const setNativeValue = (el, value) => {
+      const fiberKey = Object.keys(el).find(key => key.startsWith('__reactFiber$'))
+      const onChange = fiberKey !== undefined ? el[fiberKey]?.memoizedProps?.onChange : undefined
+      assert.ok(onChange, 'the input carries a React onChange handler')
+      onChange({ target: { value } })
+    }
+    setNativeValue(timeoutInput, '45')
+    await settle(50)
+
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const save = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(save, 'save button rendered')
+    click(save)
+    await settle(300)
+
+    const op = savedOps?.find(op => op.path?.[0] === 'timeoutMs')
+    assert.ok(op, 'the save writes the timeout field')
+    assert.equal(op.value, 45000, '45 seconds are stored as 45000 ms')
   } finally {
     await mounted.unmount()
   }
@@ -381,7 +473,7 @@ test('settings card renders its fields and a summary for real', async () => {
   const summary = await mount(50, 'plugins.row.config', { view: 'summary', form: makePageForm(READY_CONFIG) })
   try {
     const html = globalThis.document.getElementById('root').innerHTML
-    assert.match(html, /AI 子代理审查/)
+    assert.match(html, /AI 模型审查/)
   } finally {
     await summary.unmount()
   }
@@ -472,27 +564,21 @@ test('the row summary costs no bridge traffic and mirrors the editor\'s unsaved 
   )
   try {
     // `apply` seeds the header store once; the summary mount itself must add
-    // nothing — most tellingly, no preset list, which only the editor reads.
-    assert.equal(
-      mounted.counter.urls.filter(u => u.endsWith('/list-presets')).length, 0,
-      'the summary never reads the preset list',
-    )
+    // nothing — the tallies are read by the editor, not by the summary.
     assert.ok(
-      mounted.counter.urls.filter(u => u.endsWith('/list-presets')).length === 0
-        && mounted.counter.urls.length <= 1,
+      mounted.counter.urls.length <= 1,
       `the summary mount adds no bridge traffic beyond the startup seed (got ${mounted.counter.urls.length})`,
     )
 
     // The editor instance mounts, loads once, and the user edits a field.
     const unmountEditor = await mounted.render({ view: 'page', form: makePageForm(READY_CONFIG) })
     const afterEditor = mounted.counter.urls.length
-    assert.ok(afterEditor >= 2, 'the editor loads the tallies and the preset list')
+    assert.ok(afterEditor >= 2, 'the editor loads the tallies')
 
     const editorDoc = globalThis.document
     // The settings editor is a stack of collapsible groups; the enable switch
     // lives in the first group, not in a flat card.
-    const enableToggle = [...editorDoc.querySelectorAll('button')]
-      .find(button => /已启用|已禁用/.test(button.textContent))
+    const enableToggle = [...editorDoc.querySelectorAll('button[role="switch"]')][0]
     assert.ok(enableToggle, 'the editor rendered its enable switch')
     enableToggle.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
     await settle(150)
@@ -517,7 +603,10 @@ test('a carrier that cannot forward events still gets the card and the header bu
   const live = []
   const fakeCtx = {
     slots: {
-      inject: (slot, cb) => live.push({ slot, cb }),
+      inject: (slot, cb) => {
+        live.push({ slot, cb })
+        return () => {}
+      },
       register: (spec, component) => ({ spec, component }),
     },
     locale: sharedLocale,
@@ -533,9 +622,236 @@ test('a carrier that cannot forward events still gets the card and the header bu
   try {
     modExports.apply(fakeCtx)
     const slots = live.map(entry => entry.slot).sort()
-    assert.deepEqual(slots, ['conversation.session.header.actions', 'plugins.row.config'],
-      'both slots still register when forwarded events are unavailable')
+    assert.deepEqual(slots, [
+      'conversation.session.header.actions',
+      'conversation.view',
+      'plugins.row.config',
+      'plugins.tab',
+    ], 'every slot still registers when forwarded events are unavailable')
   } finally {
     teardownDom()
+  }
+})
+
+test('the review view renders the trail, refreshes on a review, and clears it', async () => {
+  // The trail is the plugin's own data; it refreshes on the same pushed
+  // trigger the tallies use (the host raises a document update for this entry
+  // after every settled review), never on a poll.
+  const revisionStore = nodeRequire('@deepseek-ai/dsh-client-store').createSnapshotStore(0)
+  const record = {
+    id: 'r-1',
+    time: Date.now(),
+    sessionId: 'sess-1',
+    tool: 'bash',
+    arguments: '{"command":"ls -la"}',
+    approve: true,
+    fallback: false,
+    reason: '安全',
+    source: 'ai',
+    durationMs: 12,
+  }
+  let fetches = 0
+  let cleared = 0
+  const boundProps = {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: (selector) => {
+      const snapshot = React.useSyncExternalStore(
+        (cb) => revisionStore.subscribe(cb),
+        () => revisionStore.getSnapshot(),
+      )
+      return selector(snapshot)
+    },
+    fetchRecords: async () => { fetches += 1; return [record] },
+    clearRecords: async () => { cleared += 1 },
+  }
+  const mounted = await mount(200, 'conversation.view', boundProps)
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /审核轨迹/)
+    assert.match(html, /bash/)
+    assert.match(html, /安全/)
+    assert.match(html, /1 审核记录/, 'the head summary reports the loaded count')
+    assert.doesNotMatch(html, /本会话暂无审核记录/, 'the "none yet" copy never shows while records exist')
+    assert.equal(fetches, 1, 'the trail is read once on mount')
+
+    // A settled review raises the document update → the trail reads again.
+    revisionStore.set(1)
+    await settle(150)
+    assert.equal(fetches, 2, 'one review costs exactly one read')
+
+    // The clear button asks the Host to drop the records.
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const clear = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '清空记录与计数')
+    assert.ok(clear, 'the clear button is rendered')
+    click(clear)
+    await settle(150)
+    assert.equal(cleared, 1, 'clearing reaches the Host once')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the review view names the switch when records are not being kept', async () => {
+  // An empty trail has two causes: nothing reviewed yet, or the record switch
+  // deleting every review. The switch state lives in the same config form the
+  // settings tab edits, so the empty state reads it and points at the switch
+  // instead of claiming there are no records.
+  const revisionStore = nodeRequire('@deepseek-ai/dsh-client-store').createSnapshotStore(0)
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true, deleteReviewRecords: true }),
+    useReviewRevision: (selector) => {
+      const snapshot = React.useSyncExternalStore(
+        (cb) => revisionStore.subscribe(cb),
+        () => revisionStore.getSnapshot(),
+      )
+      return selector(snapshot)
+    },
+    fetchRecords: async () => [],
+    clearRecords: async () => {},
+  })
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /审批记录未开启/, 'the off state is named')
+    assert.match(html, /删除审核记录/, 'the switch path is given')
+    assert.doesNotMatch(html, /本会话暂无审核记录/, 'the "none yet" copy is not shown while off')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the review view shows the full date and time to the second', async () => {
+  // A trail entry must be locatable in time: date plus hours/minutes/seconds.
+  const revisionStore = nodeRequire('@deepseek-ai/dsh-client-store').createSnapshotStore(0)
+  // 2026-12-19 08:09:05 local time, wherever the test runs.
+  const base = new Date(2026, 11, 19, 8, 9, 5).getTime()
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true, deleteReviewRecords: false }),
+    useReviewRevision: (selector) => {
+      const snapshot = React.useSyncExternalStore(
+        (cb) => revisionStore.subscribe(cb),
+        () => revisionStore.getSnapshot(),
+      )
+      return selector(snapshot)
+    },
+    fetchRecords: async () => [{
+      id: 'r-1',
+      time: base,
+      sessionId: 'sess-1',
+      tool: 'bash',
+      arguments: '{}',
+      approve: true,
+      fallback: false,
+      reason: '安全',
+      source: 'ai',
+      durationMs: 12,
+    }],
+    clearRecords: async () => {},
+  })
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /2026-12-19 08:09:05/, 'the timestamp carries the date and seconds')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the update tab converts a copy the host cannot update into one it can', async () => {
+  // The host only updates Git copies installed from a pinned commit — that is
+  // the host's rule, so the plugin carries the pinning itself: the tab removes
+  // the copy the host cannot replace and opens the page's install dialog for
+  // the same version, pinned to a full commit.
+  const removed = []
+  const installed = []
+  const version = {
+    version: '0.3.0-rc.2',
+    commit: 'b'.repeat(40),
+    spec: `github:GoshawkGGGG/dsh-safe-tool#${'b'.repeat(40)}`,
+  }
+  const mounted = await mount(200, 'plugins.tab', {
+    t: translateZh,
+    install: (target) => installed.push(target),
+    update: () => {},
+    openPackage: () => {},
+    openPage: () => {},
+    closePage: () => {},
+    page: undefined,
+    listBundles: async () => [{
+      name: 'dsh-safe-tool',
+      version: '0.3.0-rc.2',
+      installed: true,
+      update: undefined,
+      source: 'github:GoshawkGGGG/dsh-safe-tool',
+    }],
+    fetchGitVersions: async () => [version],
+    removeBundle: async (name) => { removed.push(name); return { ok: true } },
+  })
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /转为可更新的 git 安装/)
+    assert.match(html, /无法被官方更新替换/)
+
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const button = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '转为可更新的 git 安装')
+    assert.ok(button, 'the conversion button is rendered')
+    click(button)
+    await settle(200)
+
+    assert.deepEqual(removed, ['dsh-safe-tool'], 'the old copy is removed first')
+    assert.equal(installed.length, 1, 'the page install dialog is opened once')
+    assert.equal(installed[0].spec, version.spec, 'the install spec pins a full commit')
+    assert.equal(installed[0].version, '0.3.0-rc.2')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the update tab updates a copy the host already lists as git-updatable', async () => {
+  const updates = []
+  const version = {
+    version: '0.4.0',
+    commit: 'c'.repeat(40),
+    spec: `github:GoshawkGGGG/dsh-safe-tool#${'c'.repeat(40)}`,
+  }
+  const mounted = await mount(200, 'plugins.tab', {
+    t: translateZh,
+    install: () => {},
+    update: (target) => updates.push(target),
+    openPackage: () => {},
+    openPage: () => {},
+    closePage: () => {},
+    page: undefined,
+    listBundles: async () => [{
+      name: 'dsh-safe-tool',
+      version: '0.3.0-rc.2',
+      installed: true,
+      update: 'git',
+      source: `github:GoshawkGGGG/dsh-safe-tool#${'a'.repeat(40)}`,
+    }],
+    fetchGitVersions: async () => [version],
+    removeBundle: async () => ({ ok: true }),
+  })
+  try {
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /0\.4\.0/)
+    assert.doesNotMatch(html, /转为可更新的 git 安装/, 'an updatable copy needs no conversion')
+
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const button = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '更新到此版本')
+    assert.ok(button, 'the update button is rendered')
+    click(button)
+    await settle(150)
+
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].packageName, 'dsh-safe-tool')
+    assert.equal(updates[0].version, '0.4.0')
+    assert.equal(updates[0].spec, version.spec)
+  } finally {
+    await mounted.unmount()
   }
 })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Aprovação de execução de ferramentas por IA",
-    "description": "Intercepta chamadas de ferramentas e um subagente de IA revisa a segurança"
+    "description": "Intercepta chamadas de ferramentas e pede ao modelo de IA configurado que revise se cada uma é segura para executar"
   }
 }

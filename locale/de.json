@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "KI-Freigabe für Werkzeugausführung",
-    "description": "Fängt Werkzeugaufrufe ab und lässt einen KI-Subagenten deren Sicherheit prüfen"
+    "description": "Fängt Werkzeugaufrufe ab und lässt das konfigurierte KI-Modell prüfen, ob jeder sicher ausführbar ist"
   }
 }

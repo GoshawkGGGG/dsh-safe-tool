@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Approbation d’exécution d’outils par IA",
-    "description": "Intercepte les appels d’outils et un sous-agent IA en examine la sécurité"
+    "description": "Intercepte les appels d’outils et fait examiner par le modèle IA configuré si chacun peut être exécuté sans risque"
   }
 }

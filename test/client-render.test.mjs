@@ -61,8 +61,21 @@ function fakeStore(init) {
   }
 }
 
+/** A ConfigForm face with the contract the client half reads. */
+function makeConfigForm(value = { enabled: true }) {
+  let snapshot = { status: 'ready', value, base: undefined, user: undefined, revision: 1, writable: true }
+  const subs = new Set()
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn) },
+    set: async () => true,
+    unset: async () => true,
+    mutate: async () => true,
+  }
+}
+
 /** Materialize the client module and apply it with a fake client context. */
-function materializeClient() {
+function materializeClient({ form = makeConfigForm() } = {}) {
   const src = readFileSync(CLIENT, 'utf8')
   const loaded = []
   globalThis.window = { __ModuleLoader__: { load: (def) => loaded.push(def) } }
@@ -89,24 +102,35 @@ function materializeClient() {
   const live = []
   modExports.apply({
     slots: {
-      inject: (slot, cb) => live.push({ slot, cb }),
+      // The real `slots.inject` returns a disposer; the review view's
+      // registration follows the plugin's enable switch through it.
+      inject: (slot, cb) => {
+        live.push({ slot, cb })
+        return () => {
+          const index = live.findIndex(entry => entry.slot === slot && entry.cb === cb)
+          if (index >= 0) live.splice(index, 1)
+        }
+      },
       register: (spec, component) => ({ spec, component }),
     },
 
     locale: sharedLocale,
-    configForms: { get: () => undefined },
+    configForms: { get: () => form },
     // The real Client Context runs each effect body immediately and keeps its
     // disposer; this fake runs the bodies the same way (the locale
     // dictionaries register inside one) and drops the disposers — every test
     // materializes a fresh module. `remote.$on` returns a no-op disposer so
     // the stats subscription registers without a live carrier.
-    remote: { $on: () => () => {} },
+    remote: {
+      $on: () => () => {},
+      pluginManager: { listBundles: async () => ({ ok: true, value: [] }) },
+    },
     effect: (fn) => {
       const dispose = fn()
       return typeof dispose === 'function' ? dispose : () => {}
     },
   })
-  return { modExports, live }
+  return { modExports, live, form }
 }
 
 function renderEntry({ slot, cb }, props) {
@@ -125,7 +149,8 @@ function readyFormFace() {
         enabled: true, provider: '', model: '', maxTokens: 2048,
         timeoutMs: 30000, humanTimeoutMs: 30000, filterMode: 'deny-list',
         tools: ['bash', 'write'], autoAllowPatterns: [],
-        deleteReviewerSessions: true, reviewerPreset: 'minimal',
+        deleteReviewRecords: true,
+        reviewRecordLimit: 500, reviewRecordMaxBytes: 0, reviewRecordRetention: 'keep',
       },
       base: undefined,
       user: undefined,
@@ -143,12 +168,24 @@ function readyFormFace() {
   return { face, calls }
 }
 
-test('client bundle registers both slots through the module-loader contract', () => {
+test('client bundle registers every slot through the module-loader contract', () => {
   const { live } = materializeClient()
   assert.deepEqual(live.map(l => l.slot).sort(), [
     'conversation.session.header.actions',
+    'conversation.view',
     'plugins.row.config',
+    'plugins.tab',
   ])
+})
+
+test('the review view is registered only while the plugin is enabled', () => {
+  const disabled = materializeClient({ form: makeConfigForm({ enabled: false }) })
+  assert.equal(disabled.live.filter(l => l.slot === 'conversation.view').length, 0,
+    'a disabled plugin shows no session view')
+
+  const enabled = materializeClient({ form: makeConfigForm({ enabled: true }) })
+  assert.equal(enabled.live.filter(l => l.slot === 'conversation.view').length, 1,
+    'an enabled plugin shows the session view')
 })
 
 test('plugins.row.config renders summary and page views without touching the form face', () => {
@@ -158,7 +195,7 @@ test('plugins.row.config renders summary and page views without touching the for
 
   const summary = renderEntry(entry, { view: 'summary', form: face })
   assert.ok(summary.length > 0)
-  assert.match(summary, /AI 子代理审查/)
+  assert.match(summary, /AI 模型审查/)
 
   // form: undefined (Host not serving the namespace) → the 0.1.x placeholder
   // wording, with the Host-side reason kept as a tooltip, no throw.
@@ -182,21 +219,49 @@ test('plugins.row.config tolerates unavailable and loading form states', () => {
   assert.match(unavailable, /设置不可用/)
 })
 
+test('the review view renders its two peer tabs', () => {
+  const { live } = materializeClient()
+  const entry = live.find(l => l.slot === 'conversation.view')
+  const html = renderEntry(entry, {
+    t: translateZh,
+    sessionId: 'sess-1',
+    useReviewRevision: (selector) => selector(0),
+    fetchRecords: async () => [],
+    clearRecords: async () => {},
+    form: makeConfigForm({ enabled: true }),
+  })
+  assert.match(html, /审核轨迹/)
+  assert.match(html, /设置/)
+})
+
+test('the update tab renders the installed version and the newer releases', () => {
+  const { live } = materializeClient()
+  const entry = live.find(l => l.slot === 'plugins.tab')
+  const html = renderEntry(entry, {
+    t: translateZh,
+    install: () => {},
+    update: () => {},
+    openPackage: () => {},
+    openPage: () => {},
+    closePage: () => {},
+    page: undefined,
+    listBundles: async () => [{ name: 'dsh-safe-tool', version: '0.3.0-rc.2', update: 'git' }],
+    fetchGitVersions: async () => [{ version: '0.4.0', commit: 'a'.repeat(40), spec: 'github:GoshawkGGGG/dsh-safe-tool#' + 'a'.repeat(40) }],
+    removeBundle: async () => ({ ok: true }),
+  })
+  assert.ok(html.length > 0)
+  // The versions arrive in an effect, so the server-rendered frame is the
+  // loading state; the DOM test covers the loaded one.
+  assert.match(html, /加载版本中/)
+})
+
 test('header button renders with a real ConfigForm face and the stats hook', () => {
   const { live } = materializeClient()
   const entry = live.find(l => l.slot === 'conversation.session.header.actions')
-  const form = {
-    getSnapshot: () => ({ status: 'ready', value: { enabled: true }, base: undefined, user: undefined, revision: 3, writable: true }),
-    subscribe: (_listener) => () => {},
-    set: async () => true,
-    unset: async () => true,
-    mutate: async () => true,
-  }
   const html = renderEntry(entry, {
-    t: sharedLocale.bind('dsh-safe-tool'),
+    t: translateZh,
     sessionId: 'sess-1',
-    form,
-    refreshStats: () => {},
+    form: makeConfigForm({ enabled: true }),
     useApprovalStats: (sel) => sel({ loading: false, sessions: { 'sess-1': { total: 4, approved: 3, denied: 1, errorDenied: 0 } } }),
   })
   assert.ok(html.length > 0)

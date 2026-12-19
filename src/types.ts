@@ -3,11 +3,11 @@
 export interface ApprovalConfig {
   /** Master switch — when false, the plugin does nothing. */
   enabled: boolean
-  /** dsh-registered provider ID for the review model; omitted = inherit from parent agent. */
+  /** dsh-registered provider ID for the review model; omitted = inherit from the calling session. */
   provider?: string | undefined
-  /** Model name for the review agent; omitted = inherit from parent agent. */
+  /** Model name for the review request; omitted = inherit from the calling session. */
   model?: string | undefined
-  /** Maximum tokens the review agent may consume per call. */
+  /** Maximum tokens the review request may consume. */
   maxTokens: number
   /** Timeout in milliseconds for a single review request. */
   timeoutMs: number
@@ -23,11 +23,31 @@ export interface ApprovalConfig {
    */
   autoAllowPatterns: string[]
   /**
-   * When true (default), the review subagent's session is deleted from disk
-   * after the review settles — no review session record is retained. When
-   * false, the review subagent's session persists for traceability.
+   * When true (default), a review leaves no trace: the record is not kept.
+   * When false, the review record is saved and shown in the session's review trail.
    */
-  deleteReviewerSessions: boolean
+  deleteReviewRecords: boolean
+  /**
+   * How many records one session keeps. 0 keeps every record.
+   *
+   * The oldest records are dropped once the session passes the limit, so a
+   * long-running session cannot grow its trail without bound.
+   */
+  reviewRecordLimit: number
+  /**
+   * The largest review-record file one session may reach, in bytes.
+   * 0 keeps the file unbounded; the record limit still applies.
+ */
+  reviewRecordMaxBytes: number
+  /**
+   * When a session's review trail and its tally are dropped.
+   *
+   * `on-session-delete` drops both when the session is deleted — the host
+   * tears the session down and announces it with `session/disposed` — and is
+   * the default, matching what the tally has always done. `keep` holds both
+   * until they are cleared by hand.
+   */
+  reviewRecordRetention: 'on-session-delete' | 'keep'
   /**
    * How many of the main session's most recent turns enter the review prompt
    * as background context (default 3; 0 disables the context section).
@@ -44,12 +64,6 @@ export interface ApprovalConfig {
    * genuine user input only.
    */
   includeSystemContext: boolean
-  /**
-   * The agent-preset id the dedicated review parent agent mounts (default
-   * `minimal`). The review subagent inherits this preset instead of the
-   * main agent's, so the reviewer runs a minimal, permission-poor composition.
-   */
-  reviewerPreset: string
 }
 
 /** Tool filter configuration: which tools trigger review. */
@@ -58,7 +72,7 @@ export interface ToolFilterConfig {
   tools: string[]
 }
 
-/** Parsed approval decision from the review subagent. */
+/** Parsed approval decision from one review request. */
 export interface ReviewDecision {
   /** Whether the command should be executed. */
   approve: boolean
@@ -72,10 +86,39 @@ export interface ReviewDecision {
   fallback?: boolean
 }
 
-/** Raw output from the review subagent run. */
-export interface ReviewResult {
-  /** Raw text content from the subagent's final assistant message. */
-  content: string
-  /** Structured value captured via `outputSchema`; present when the child called `structured_output`. */
-  structured?: ReviewDecision
+/** Where one review record's verdict came from. */
+export type ReviewSource = 'ai' | 'human' | 'system'
+
+/**
+ * One review record: what was reviewed, how it was decided, and why.
+ *
+ * The plugin stores these itself (never as DSH sessions), so a session's
+ * review trail survives independently of the session log and can be cleared
+ * on its own.
+ */
+export interface ReviewRecord {
+  /** Stable id of this record. */
+  id: string
+  /** Epoch milliseconds when the review settled. */
+  time: number
+  /** The session whose tool call was reviewed. */
+  sessionId: string
+  /** The reviewed tool's name. */
+  tool: string
+  /** The reviewed tool's arguments, as JSON text (truncated). */
+  arguments: string
+  /** Whether the call was allowed to run. */
+  approve: boolean
+  /** Whether the AI review could not decide and the path fell back. */
+  fallback: boolean
+  /** The reason shown with the verdict. */
+  reason: string
+  /** Who produced the verdict. */
+  source: ReviewSource
+  /** The provider the review request used, when known. */
+  provider?: string | undefined
+  /** The model the review request used, when known. */
+  model?: string | undefined
+  /** How long the review took, in milliseconds. */
+  durationMs: number
 }

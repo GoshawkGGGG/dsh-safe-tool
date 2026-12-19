@@ -1,12 +1,16 @@
 /**
- * Browser half of `dsh-safe-tool` for dsh 0.2.x.
+ * Browser half of `dsh-safe-tool`.
  *
  * - The settings card registers into the Plugins page's `plugins.row.config`
  *   slot, keyed by `<package>#<row id>` (`dsh-safe-tool#dsh-safe-tool`). The
  *   page owner supplies a live `ConfigPageForm` face over the Host entry's
- *   configuration; the 0.1.x custom describe/mutate HTTP bridge for config is
- *   gone (`settings.plugin.item` and custom settings namespaces no longer
- *   exist).
+ *   configuration.
+ * - The in-session review view registers into the `conversation.view` slot —
+ *   the row of Conversation target Views beside Chat and Trajectory. It is
+ *   registered only while the plugin is enabled, and it carries this session's
+ *   review trail plus the plugin's settings as two peer tabs.
+ * - The Plugins page's update tab registers into `plugins.tab`: it offers the
+ *   repository's newer releases as official git updates.
  * - The session-header approval button keeps its slot
  *   (`conversation.session.header.actions`); its enable switch writes through
  *   the shared `configForms` service. Its popover portals to `document.body`:
@@ -16,8 +20,8 @@
  * - Per-session approval tallies live in this plugin's own settings document
  *   (its Loader entry) and are served through the plugin's own HTTP bridge.
  *   Refresh is push-triggered by `settings/document-updated` for that entry —
- *   the same event the 0.1.x stats namespace raised — so one tally write costs
- *   exactly one read. No polling, no session-log events.
+ *   the same event the review trail listens to — so one review costs exactly
+ *   one read. No polling, no session-log events.
  * @module dsh-safe-tool/client
  */
 
@@ -45,8 +49,11 @@ import {
   type ApprovalStats,
   type HeaderButtonInjected,
 } from './HeaderButton.tsx'
-import { ApprovalCard } from './ApprovalCard.tsx'
+import { ApprovalCard, type ReviewSummary } from './ApprovalCard.tsx'
+import { ReviewView, type ReviewViewInjected } from './ReviewView.tsx'
+import { UpdateTab, type GitVersion, type InstalledBundle, type UpdateTabInjected } from './UpdateTab.tsx'
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
+import type { ReviewRecord } from '../types.ts'
 
 export const inject = ['slots', 'configForms', 'remote', 'locale'] as const
 
@@ -55,7 +62,6 @@ const ENTRY_ID = 'dsh-safe-tool'
 /** Keyed slot key: `<package name>#<row id>`. */
 const ROW_CONFIG_KEY = `${ENTRY_ID}#${ENTRY_ID}`
 const BRIDGE_PREFIX = '/api/dsh-safe-tool-settings'
-
 
 /** Fetch the per-session stats from the plugin bridge ({} when unavailable). */
 async function fetchStats(): Promise<Record<string, ApprovalStats>> {
@@ -67,6 +73,51 @@ async function fetchStats(): Promise<Record<string, ApprovalStats>> {
   const result = await response.json()
   if (!result.ok) return {}
   return result.sessions ?? {}
+}
+
+/** Fetch one session's review records from the plugin bridge. */
+async function fetchRecords(sessionId: string): Promise<ReviewRecord[]> {
+  const response = await fetch(`${BRIDGE_PREFIX}/reviews-list`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  })
+  const result = await response.json()
+  if (!result.ok || !Array.isArray(result.records)) return []
+  return result.records as ReviewRecord[]
+}
+
+/** Fetch the stored review records, summarised per session. */
+async function fetchReviewSummary(): Promise<ReviewSummary[]> {
+  const response = await fetch(`${BRIDGE_PREFIX}/reviews-summary`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  })
+  const result = await response.json()
+  if (!result.ok || !Array.isArray(result.sessions)) return []
+  return result.sessions as ReviewSummary[]
+}
+
+/** Drop one session's review records through the plugin bridge. */
+async function clearSessionRecords(sessionId: string): Promise<void> {
+  await fetch(`${BRIDGE_PREFIX}/reviews-clear`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  })
+}
+
+/** Fetch the repository's released versions from the plugin bridge. */
+async function fetchGitVersions(): Promise<GitVersion[]> {
+  const response = await fetch(`${BRIDGE_PREFIX}/git-versions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  })
+  const result = await response.json()
+  if (!result.ok || !Array.isArray(result.versions)) return []
+  return result.versions as GitVersion[]
 }
 
 // CSS inlined at build time (the 0.1.x lib/style.css companion file).
@@ -91,6 +142,13 @@ const css = [
   '.dshst-failed{color:var(--dsw-alias-state-error-primary);font-size:12px}',
   '.dshst-field{flex-direction:column;gap:4px;min-width:0;display:flex}',
   '.dshst-label{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500}',
+  '.dshst-switch{position:relative;width:36px;height:20px;flex:none;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);padding:0;cursor:pointer;transition:background-color .15s,border-color .15s;vertical-align:middle}',
+  '.dshst-switchOn{background:var(--dsw-alias-state-success-container);border-color:var(--dsw-alias-state-success-primary)}',
+  '.dshst-switch:disabled{opacity:.55;cursor:default}',
+  '.dshst-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}',
+  '.dshst-switchKnob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-label-primary);transition:transform .15s}',
+  '.dshst-switchOn .dshst-switchKnob{transform:translateX(16px);background:var(--dsw-alias-state-success-primary)}',
+  '.dshst-switchLabel{margin-left:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
   '.dshst-select{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
   '.dshst-input{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
   '.dshst-input:disabled,.dshst-select:disabled{opacity:.6;cursor:default}',
@@ -105,6 +163,38 @@ const css = [
   '.dshst-discard:disabled{opacity:.5;cursor:default}',
   '.dshst-pending{color:var(--dsw-alias-state-warn-primary);white-space:nowrap;flex:none;font-size:12px;margin-left:6px}',
   '.dshst-summary{color:var(--dsw-alias-label-tertiary);font-size:13px}',
+  '.dshst-view{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}',
+  '.dshst-viewHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 2px}',
+  '.dshst-subtabs{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--dsw-alias-bg-layer-1)}',
+  '.dshst-subtab{font:inherit;font-size:13px;cursor:pointer;padding:4px 12px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);transition:background-color .13s,color .13s}',
+  '.dshst-subtab:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+  '.dshst-subtab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}',
+  '.dshst-subtabOn{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);font-weight:600}',
+  '.dshst-viewBody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px}',
+  '.dshst-empty{margin:0;padding:28px 16px;text-align:center;font-size:13px;color:var(--dsw-alias-label-tertiary)}',
+  '.dshst-emptyBox{margin:0;padding:32px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}',
+  '.dshst-emptyTitle{margin:0;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+  '.dshst-emptyHint{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary);max-width:440px;line-height:1.5}',
+  '.dshst-records{display:flex;flex-direction:column;gap:8px}',
+  '.dshst-record{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}',
+  '.dshst-recordOk{border-left:3px solid var(--dsw-alias-state-success-primary)}',
+  '.dshst-recordBad{border-left:3px solid var(--dsw-alias-state-error-primary)}',
+  '.dshst-recordHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+  '.dshst-badge{border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600}',
+  '.dshst-badgeOk{background:var(--dsw-alias-state-success-container);color:var(--dsw-alias-state-success-primary)}',
+  '.dshst-badgeBad{background:var(--dsw-alias-state-error-container);color:var(--dsw-alias-state-error-primary)}',
+  '.dshst-recordTool{font-family:monospace;font-size:12px;color:var(--dsw-alias-label-primary)}',
+  '.dshst-recordSource{font-size:12px;color:var(--dsw-alias-label-secondary)}',
+  '.dshst-recordTime{font-size:12px;color:var(--dsw-alias-label-tertiary);margin-left:auto}',
+  '.dshst-recordReason{margin:0;font-size:13px;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}',
+  '.dshst-recordArgs{margin:0;padding:8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}',
+  '.dshst-updateTab{display:flex;flex-direction:column;gap:8px}',
+  '.dshst-statList{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px;background:var(--dsw-alias-bg-layer-1)}',
+  '.dshst-statRow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--dsw-alias-label-primary)}',
+  '.dshst-statRow:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+  '.dshst-statId{font-family:monospace;font-size:12px;color:var(--dsw-alias-label-primary)}',
+  '.dshst-statMeta{display:flex;align-items:center;gap:12px;flex:1;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
+  '.dshst-statMeta b{font-weight:600;color:var(--dsw-alias-label-primary)}',
 ].join('')
 
 export function apply(ctx: ClientContext): void {
@@ -129,21 +219,24 @@ export function apply(ctx: ClientContext): void {
   const form = ctx.configForms.get<Record<string, unknown>>(ENTRY_ID)
 
   // Live stats store: seeded once, then refreshed by the platform's forwarded
-  // `settings/document-updated` for this plugin's own entry — the 0.1.x
-  // trigger, with the entry id where the stats namespace used to be. A tally
-  // write therefore costs exactly one read, immediately, and nothing at all
-  // while idle.
+  // `settings/document-updated` for this plugin's own entry. A tally write
+  // therefore costs exactly one read, immediately, and nothing at all while
+  // idle.
   const statsStore = createSnapshotStore<ApprovalHeaderState>({ loading: true, sessions: {} })
+  // The review trail listens to the same push: every settled review writes the
+  // session's tally, so this counter is the trail's live trigger.
+  const revisionStore = createSnapshotStore<number>(0)
   const refreshStats = (): void => {
     void fetchStats().then(sessions => {
       statsStore.set({ loading: false, sessions })
     }).catch(() => {
       statsStore.update(draft => { draft.loading = false })
     })
+    revisionStore.update(value => { value += 1 })
   }
 
-  // Subscription first, then the seed read — the 0.1.x order, so a write that
-  // lands during startup cannot slip between the two.
+  // Subscription first, then the seed read, so a write that lands during
+  // startup cannot slip between the two.
   ctx.effect(
     () => {
       try {
@@ -152,7 +245,7 @@ export function apply(ctx: ClientContext): void {
         })
       } catch (error) {
         // A carrier without interactive approval makes `$on` throw. That must
-        // not abort the rest of this half (the card and the header button).
+        // not abort the rest of this half (the card, the view and the button).
         ctx.logger('dsh-safe-tool').warn('forwarded stats events are unavailable; tallies stay at their last read: %C', error)
         return () => {}
       }
@@ -166,10 +259,6 @@ export function apply(ctx: ClientContext): void {
   // header only works if both read one store.
   const unsavedStore = createSnapshotStore<boolean>(false)
 
-  // Injected faces are built ONCE. Their identity must never change between
-  // renders: an inline object literal here becomes a new dependency on every
-  // render, which re-runs any effect that depends on it — with a fetch inside
-  // that effect, that is an unbounded request storm against the Host.
   // Visible copy flows through the Client locale service (never literals): the
   // dictionaries are registered for this bundle's namespace and every render
   // reads them through the bound translate function.
@@ -188,7 +277,7 @@ export function apply(ctx: ClientContext): void {
   )
   const t = ctx.locale.bind(LOCALE_NAMESPACE)
 
-  const statsFace = { t, fetchStats, unsaved: unsavedStore }
+  const statsFace = { t, fetchStats, fetchReviewSummary, unsaved: unsavedStore }
 
   // Settings card. `plugins.row.config` is keyed by `<package>#<row id>`; the
   // page owner passes the live form face (`view: 'summary' | 'page'`).
@@ -220,6 +309,82 @@ export function apply(ctx: ClientContext): void {
         inject: (_sessionId: SessionId): HeaderButtonInjected => headerFace,
       },
       ApprovalHeaderButton,
+    ),
+  )
+
+  // The in-session review view. It exists only while the plugin is enabled:
+  // the master switch is read from the live config form, and the registration
+  // follows it.
+  const viewFace: ReviewViewInjected = {
+    t,
+    hooks: { reviewRevision: revisionStore },
+    fetchRecords,
+    clearRecords: clearSessionRecords,
+    form,
+  }
+  let viewDispose: (() => void) | undefined
+  const syncReviewView = (): void => {
+    const snapshot = form.getSnapshot()
+    const enabled = snapshot.status === 'ready'
+      ? (snapshot.value as { enabled?: unknown } | undefined)?.enabled !== false
+      : true
+    if (enabled && viewDispose === undefined) {
+      viewDispose = ctx.slots.inject('conversation.view', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.view',
+            id: 'dsh-safe-tool-review',
+            order: 30,
+            label: () => t('t70'),
+            inject: (_sessionId: SessionId): ReviewViewInjected => viewFace,
+          },
+          ReviewView,
+        ),
+      )
+      return
+    }
+    if (!enabled && viewDispose !== undefined) {
+      viewDispose()
+      viewDispose = undefined
+    }
+  }
+  ctx.effect(() => {
+    const unsubscribe = form.subscribe(syncReviewView)
+    syncReviewView()
+    return () => {
+      unsubscribe()
+      viewDispose?.()
+      viewDispose = undefined
+    }
+  }, 'dsh-safe-tool: review view registration')
+
+  // The Plugins page's update tab: the official git update needs a target
+  // spec, and only a contributed tab can supply one.
+ const updateFace: UpdateTabInjected = {
+    t,
+    listBundles: async (): Promise<InstalledBundle[]> => {
+      const result = await ctx.remote.pluginManager.listBundles({})
+      if (!result.ok) return []
+      return result.value as InstalledBundle[]
+    },
+    fetchGitVersions,
+    removeBundle: async (packageName: string) => {
+      const result = await ctx.remote.pluginManager.removeBundle(packageName)
+      return result.ok
+        ? { ok: true }
+        : { ok: false, error: { code: result.error?.code, message: result.error?.message } }
+    },
+  }
+  ctx.slots.inject('plugins.tab', () =>
+    ctx.slots.register(
+      {
+        name: 'plugins.tab',
+        id: 'dsh-safe-tool-updates',
+        order: 30,
+        label: () => t('t80'),
+        inject: (): UpdateTabInjected => updateFace,
+      },
+      UpdateTab,
     ),
   )
 }

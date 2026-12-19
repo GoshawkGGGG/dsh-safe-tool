@@ -2,3 +2,6 @@ node_modules/
 lib/
 .pnpm-store/
 .dsh/
+*.tgz
+checksums.txt
+docs/architecture.md

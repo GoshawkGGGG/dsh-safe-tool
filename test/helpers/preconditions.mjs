@@ -38,7 +38,7 @@ export function requireBuiltArtifact(url, label) {
 
 /** Assert the harness packages this suite borrows are present. */
 export function requirePlatformPackages() {
-  for (const pkg of ['dsh-session-persistence', 'dsh-session-persistence-jsonl', 'dsh-subagent']) {
+  for (const pkg of ['dsh-llm', 'dsh-session']) {
     const path = `${DSH_PLATFORM_PACKAGES_DIR}/${pkg}/lib/index.js`
     if (!existsSync(path)) {
       throw new Error(`platform package ${pkg} not found at ${path} — set DSH_PLATFORM_PACKAGES_DIR to the running harness's @deepseek-ai directory`)

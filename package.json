@@ -1,7 +1,7 @@
 {
   "name": "dsh-safe-tool",
-  "version": "0.3.0-rc.2",
-  "description": "AI-powered command approval plugin for DeepSeek Harness - intercepts tool calls and routes them through a read-only review subagent",
+  "version": "0.3.1-rc.1",
+  "description": "AI-powered command approval plugin for DeepSeek Harness - intercepts tool calls and asks the configured AI model whether each one is safe to run",
   "engines": {
     "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
@@ -28,6 +28,7 @@
   "license": "MIT",
   "scripts": {
     "build": "node scripts/build.js",
+    "prepare": "node scripts/build.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.client.json",
     "test": "node --test test/plugin.test.mjs test/client-render.test.mjs test/client-dom.test.mjs test/real-cordis.test.mjs"
   },
@@ -47,6 +48,10 @@
     }
   },
   "dependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GoshawkGGGG/dsh-safe-tool.git"
+  },
   "devDependencies": {
     "@deepseek-ai/dsh-client-locale": "0.3.0-rc.2",
     "@types/node": "^22.0.0",
@@ -72,7 +77,6 @@
     "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.2",
     "@deepseek-ai/dsh-session": "0.3.0-rc.2",
     "@deepseek-ai/dsh-settings": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-subagent": "0.3.0-rc.2",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
     "@deepseek-ai/dsh-user-approval": "0.3.0-rc.2",
     "@deepseek-ai/schemastery": "~3.20.0",
