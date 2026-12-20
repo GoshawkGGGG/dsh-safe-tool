@@ -22,6 +22,17 @@ export interface SettingsFace {
   readonly snapshot: ConfigFormSnapshot<Record<string, unknown>> | undefined
   /** Write the edits; resolves to whether the Host accepted them. */
   readonly mutate: (ops: SettingsPathOpView[]) => Promise<boolean>
+  /**
+   * The platform's model catalog (providers and their models) for the
+   * dropdowns. Optional: without it — or when the platform call fails — the
+   * editor falls back to free-text inputs so custom setups keep working.
+   */
+  readonly fetchCatalog?: (() => Promise<ModelCatalogLight>) | undefined
+}
+
+/** The model catalog slice the dropdowns need: providers and their models. */
+export interface ModelCatalogLight {
+  groups: Array<{ id: string; models: Array<{ id: string }> }>
 }
 
 /** Client-side view of the plugin config (arrays flattened to editable strings). */
@@ -202,8 +213,24 @@ export function SettingsEditor({ t, face, showActions = true, actionsPortalTarge
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const [draft, setDraft] = useState<ApprovalConfigView | null>(null)
+  // The dropdown data: undefined while loading, null when the platform call
+  // failed (the fields then fall back to free-text inputs).
+  const [catalog, setCatalog] = useState<ModelCatalogLight | null | undefined>(undefined)
 
   const snapshot = face.snapshot
+
+  useEffect(() => {
+    if (face.fetchCatalog === undefined) {
+      setCatalog(null)
+      return
+    }
+    let alive = true
+    face.fetchCatalog().then(
+      value => { if (alive) setCatalog(value) },
+      () => { if (alive) setCatalog(null) },
+    )
+    return () => { alive = false }
+  }, [face.fetchCatalog])
 
   useEffect(() => {
     if (dirty) return
@@ -231,6 +258,34 @@ export function SettingsEditor({ t, face, showActions = true, actionsPortalTarge
   const updateUi = useCallback((key: keyof ApprovalConfigView, value: unknown) => {
     setDraft(d => (d ? { ...d, [key]: value } : d))
   }, [])
+
+  // Dropdown options: providers from the catalog; models from the selected
+  // provider's group. The two fields inherit as a pair: with the provider
+  // inherited the model offers only "inherit" (the inherited provider's model
+  // list is unknowable here), and an explicitly chosen provider always pairs
+  // with an explicit model — never a session model from another provider's
+  // namespace. An unlisted stored model stays selectable so a value set
+  // elsewhere never disappears from the UI. Without a catalog both fields
+  // fall back to free-text inputs.
+  const providerOptions = catalog?.groups.map(group => group.id) ?? []
+  const providerGroup = catalog !== null && catalog !== undefined && draft !== null && draft.provider !== ''
+    ? catalog.groups.find(group => group.id === draft.provider)
+    : undefined
+  const modelOptions = providerGroup !== undefined && draft !== null
+    ? [...new Set([...providerGroup.models.map(model => model.id), ...(draft.model !== '' ? [draft.model] : [])])]
+    : []
+
+  /** Switch the provider and keep the model pair coherent (see the options above). */
+  const changeProvider = useCallback((provider: string) => {
+    update('provider', provider)
+    if (provider === '') {
+      update('model', '')
+      return
+    }
+    const group = catalog?.groups.find(g => g.id === provider)
+    const models = group?.models.map(model => model.id) ?? []
+    if (!models.includes(draft?.model ?? '')) update('model', models[0] ?? '')
+  }, [catalog, draft, update])
 
   const save = useCallback(async () => {
     if (!draft || !dirty) return
@@ -471,27 +526,63 @@ export function SettingsEditor({ t, face, showActions = true, actionsPortalTarge
         <div className={CSS.body}>
           <div className={CSS.field}>
             <label className={CSS.label}>{t('t23')}</label>
-            <input
-              type="text"
-              className={CSS.input}
-              placeholder={t('t12')}
-              value={c.provider}
-              disabled={!writable}
-              onChange={(e) => update('provider', e.target.value)}
-            />
+            {providerOptions.length > 0 ? (
+              <select
+                className={CSS.select}
+                value={c.provider}
+                disabled={!writable}
+                onChange={(e) => changeProvider(e.target.value)}
+              >
+                <option value="">{t('t136')}</option>
+                {providerOptions.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
+            ) : (
+              <input
+                type="text"
+                className={CSS.input}
+                placeholder={t('t12')}
+                value={c.provider}
+                disabled={!writable}
+                onChange={(e) => update('provider', e.target.value)}
+              />
+            )}
             <p className={CSS.hint}>{t('t24')}</p>
           </div>
 
           <div className={CSS.field}>
             <label className={CSS.label}>{t('t25')}</label>
-            <input
-              type="text"
-              className={CSS.input}
-              placeholder={t('t13')}
-              value={c.model}
-              disabled={!writable}
-              onChange={(e) => update('model', e.target.value)}
-            />
+            {providerOptions.length > 0 && c.provider === '' ? (
+              /* The provider is inherited, so the model inherits with it and
+                 is not editable — only picking a provider enables the choice.
+                 A legacy stored model stays visible, still uneditable. */
+              <select
+                className={CSS.select}
+                value={c.model}
+                disabled
+                onChange={() => {}}
+              >
+                <option value="">{t('t136')}</option>
+                {c.model !== '' ? <option value={c.model}>{c.model}</option> : null}
+              </select>
+            ) : modelOptions.length > 0 ? (
+              <select
+                className={CSS.select}
+                value={c.model}
+                disabled={!writable}
+                onChange={(e) => update('model', e.target.value)}
+              >
+                {modelOptions.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
+            ) : (
+              <input
+                type="text"
+                className={CSS.input}
+                placeholder={t('t13')}
+                value={c.model}
+                disabled={!writable || c.provider === ''}
+                onChange={(e) => update('model', e.target.value)}
+              />
+            )}
             <p className={CSS.hint}>{t('t26')}</p>
           </div>
 

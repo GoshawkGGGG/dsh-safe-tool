@@ -57,7 +57,7 @@ import { UpdateTab, type GitVersion, type InstalledBundle, type UpdateTabInjecte
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { ReviewRecord } from '../types.ts'
 
-export const inject = ['slots', 'configForms', 'remote', 'sessions', 'locale'] as const
+export const inject = ['slots', 'configForms', 'remote', 'remote.models', 'sessions', 'locale'] as const
 
 /** The Loader entry id this bundle's patch declares — also the settings namespace. */
 const ENTRY_ID = 'dsh-safe-tool'
@@ -217,6 +217,11 @@ const css = [
   '.dshst-recordTime{font-size:12px;color:var(--dsw-alias-label-tertiary);margin-left:auto}',
   '.dshst-recordReason{margin:0;font-size:13px;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}',
   '.dshst-recordArgs{margin:0;padding:8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}',
+  '.dshst-recordDebug{display:flex;flex-direction:column;gap:6px;margin:0}',
+  '.dshst-recordDebug>summary{cursor:pointer;list-style:none;align-self:flex-start;font-size:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:3px 10px;color:var(--dsw-alias-label-secondary)}',
+  '.dshst-recordDebug>summary::-webkit-details-marker{display:none}',
+  '.dshst-debugBlock{display:flex;flex-direction:column;gap:3px;min-width:0}',
+  '.dshst-debugLabel{font-size:11px;color:var(--dsw-alias-label-tertiary)}',
   '.dshst-updateTab{display:flex;flex-direction:column;gap:8px}',
   '.dshst-statList{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px;background:var(--dsw-alias-bg-layer-1)}',
   '.dshst-statRow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--dsw-alias-label-primary);flex-wrap:wrap}',
@@ -328,6 +333,18 @@ export function apply(ctx: ClientContext): void {
     return titles
   }
   const statsFace = { t, fetchStats, fetchReviewSummary, fetchTitles: fetchSessionTitles, unsaved: unsavedStore }
+  // The platform model catalog feeds the provider/model dropdowns; failures
+  // fall the editor back to free-text inputs.
+  const fetchModelCatalog = async (): Promise<ModelCatalogLight> => {
+    const result = await ctx.remote.models.catalog()
+    if (!result.ok || result.value === undefined) return { groups: [] }
+    return {
+      groups: result.value.groups.map(group => ({
+        id: group.id,
+        models: group.models.map(model => ({ id: model.id })),
+      })),
+    }
+  }
 
   // Settings card. `plugins.row.config` is keyed by `<package>#<row id>`; the
   // page owner passes the live form face (`view: 'summary' | 'page'`).
@@ -338,7 +355,7 @@ export function apply(ctx: ClientContext): void {
         key: ROW_CONFIG_KEY,
       },
       (props: PluginConfigViewProps) =>
-        ApprovalCard({ t, view: props.view, form: props.form, stats: statsFace }),
+        ApprovalCard({ t, view: props.view, form: props.form, fetchModelCatalog, stats: statsFace }),
     ),
   )
 
@@ -371,6 +388,7 @@ export function apply(ctx: ClientContext): void {
     hooks: { reviewRevision: revisionStore },
     fetchRecords,
     clearRecords: clearSessionRecords,
+    fetchModelCatalog,
     stats: { fetchStats, fetchReviewSummary, fetchTitles: fetchSessionTitles },
     form,
   }
@@ -444,3 +462,4 @@ export function apply(ctx: ClientContext): void {
     ),
   )
 }
+import type { ModelCatalogLight } from './SettingsEditor.tsx'

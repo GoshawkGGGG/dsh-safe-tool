@@ -14,7 +14,7 @@ import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SnapshotStore } from './store.ts'
 import type { ReviewRecord } from '../types.ts'
-import { SettingsEditor } from './SettingsEditor.tsx'
+import { SettingsEditor, type SettingsFace } from './SettingsEditor.tsx'
 import { StatsManager, type StatsManagerInjected } from './StatsManager.tsx'
 import { CriteriaCard } from './CriteriaCard.tsx'
 
@@ -35,6 +35,8 @@ export interface ReviewViewInjected {
   clearRecords: (sessionId: string) => Promise<void>
   /** The row's live config form; the settings tab edits through it. */
   form: ConfigForm<Record<string, unknown>>
+  /** The platform model catalog for the provider/model dropdowns (optional). */
+  fetchModelCatalog?: SettingsFace['fetchCatalog']
   /** The tally/record bridge faces for the stats manager in the settings tab. */
   stats: StatsManagerInjected
 }
@@ -86,7 +88,7 @@ function formatDateTime(time: number): string {
  * @returns the view with its two tabs.
  */
 export function ReviewView({
-  t, sessionId, useReviewRevision, fetchRecords, clearRecords, form, stats,
+  t, sessionId, useReviewRevision, fetchRecords, clearRecords, form, fetchModelCatalog, stats,
 }: ReviewViewProps): ReactNode {
   const [tab, setTab] = useState<ReviewTab>('trail')
   const revision = useReviewRevision(value => value)
@@ -312,11 +314,64 @@ export function ReviewView({
                     </span>
                     <span className="dshst-recordTool">{record.tool}</span>
                     <span className="dshst-recordSource">{sourceLabel(t, record.source)}</span>
+                    {typeof record.provider === 'string' && record.provider.length > 0
+                      && typeof record.model === 'string' && record.model.length > 0 ? (
+                      <span className="dshst-recordSource">{record.provider} {record.model}</span>
+                    ) : null}
                     <span className="dshst-recordTime">{formatDateTime(record.time)}</span>
                   </div>
                   <p className="dshst-recordReason">{record.reason}</p>
                   {record.arguments.length > 0 ? (
                     <pre className="dshst-recordArgs">{record.arguments}</pre>
+                  ) : null}
+                  {record.error !== undefined ? (
+                    <details className="dshst-recordDebug">
+                      <summary>{t('t129')}</summary>
+                      {record.error.provider !== undefined || record.error.model !== undefined
+                        || record.error.temperature !== undefined || record.error.maxTokens !== undefined ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t134')}</label>
+                          <pre className="dshst-recordArgs">{
+                            [
+                              record.error.provider !== undefined ? `provider: ${record.error.provider}` : undefined,
+                              record.error.model !== undefined ? `model: ${record.error.model}` : undefined,
+                              record.error.temperature !== undefined ? `temperature: ${record.error.temperature}` : undefined,
+                              record.error.maxTokens !== undefined ? `maxTokens: ${record.error.maxTokens}` : undefined,
+                            ].filter(line => line !== undefined).join('\n')
+                          }</pre>
+                        </div>
+                      ) : null}
+                      {record.error.failure !== undefined && record.error.failure.length > 0 ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t135')}</label>
+                          <pre className="dshst-recordArgs">{record.error.failure}</pre>
+                        </div>
+                      ) : null}
+                      {record.error.system !== undefined ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t133')}</label>
+                          <pre className="dshst-recordArgs">{record.error.system}</pre>
+                        </div>
+                      ) : null}
+                      {record.error.prompt !== undefined ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t130')}</label>
+                          <pre className="dshst-recordArgs">{record.error.prompt}</pre>
+                        </div>
+                      ) : null}
+                      {record.error.thinking !== undefined && record.error.thinking.length > 0 ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t132')}</label>
+                          <pre className="dshst-recordArgs">{record.error.thinking}</pre>
+                        </div>
+                      ) : null}
+                      {record.error.response !== undefined && record.error.response.length > 0 ? (
+                        <div className="dshst-debugBlock">
+                          <label className="dshst-debugLabel">{t('t131')}</label>
+                          <pre className="dshst-recordArgs">{record.error.response}</pre>
+                        </div>
+                      ) : null}
+                    </details>
                   ) : null}
                 </div>
               ))}
@@ -326,7 +381,7 @@ export function ReviewView({
           <>
             <SettingsEditor
               t={t}
-              face={{ snapshot: formSnapshot, mutate: ops => form.mutate(ops) }}
+              face={{ snapshot: formSnapshot, mutate: ops => form.mutate(ops), fetchCatalog: fetchModelCatalog }}
               actionsPortalTarget={headActions}
             />
             <CriteriaCard t={t} />

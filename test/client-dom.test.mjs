@@ -641,6 +641,154 @@ test('the session settings tab carries the stats manager and the head save row',
   }
 })
 
+test('a failed record offers a debug details view of the request and answer', async () => {
+  // 错误条目不直接铺开全部内容：一个「查看详情」按钮展开请求与回复，正常条目没有该入口。
+  const failedRecord = {
+    id: 'r-bad', time: Date.now(), sessionId: 'sess-1', tool: 'bash',
+    arguments: '{"command":"rm -rf /"}', approve: false, fallback: true,
+    reason: '无法解析审批结果，回退人工审批', source: 'human', durationMs: 120,
+    provider: 'ai', model: 'glm-5.3-flash',
+    error: { provider: 'ai', model: 'glm-5.3-flash', temperature: 0, maxTokens: 4096, system: '你是工具调用安全审核器…', prompt: '请审查以下工具调用请求\n{"command":"rm -rf /"}', response: '', thinking: '用户要删库，需谨慎', failure: '输出不可解析' },
+  }
+  const makeProps = (records) => ({
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records, hasMore: false }),
+    clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
+  })
+  const mounted = await mount(200, 'conversation.view', makeProps([failedRecord]))
+  try {
+    const card = globalThis.document.querySelector('.dshst-record')
+    const details = card?.querySelector('.dshst-recordDebug')
+    assert.ok(details, 'the failed record renders the details entry')
+    const head = card?.querySelector('.dshst-recordHead')
+    assert.match(head?.textContent ?? '', /ai glm-5\.3-flash/, 'the head names the provider and model that were used')
+    const summary = details.querySelector('summary')
+    assert.equal((summary?.textContent ?? '').trim(), '查看详情', 'the entry is a collapsed 查看详情 button')
+    const blocks = [...details.querySelectorAll('.dshst-debugLabel')].map(l => (l.textContent ?? '').trim())
+    assert.deepEqual(blocks, ['模型路由', '失败诊断', '系统策略', '请求内容', '思考过程'], 'empty sections stay hidden; the recorded blocks render in request order')
+    const routePre = details.querySelector('.dshst-recordArgs')
+    assert.match(routePre?.textContent ?? '', /provider: ai/, 'the route block names the provider')
+    assert.match(routePre?.textContent ?? '', /model: glm-5\.3-flash/, 'the route block names the exact model')
+    assert.match(routePre?.textContent ?? '', /maxTokens: 4096/, 'the route block carries the request parameters')
+    const promptPre = [...details.querySelectorAll('.dshst-debugBlock')]
+      .find(b => (b.querySelector('.dshst-debugLabel')?.textContent ?? '').trim() === '请求内容')
+      ?.querySelector('.dshst-recordArgs')
+    assert.match(promptPre?.textContent ?? '', /rm -rf/, 'the prompt block carries the full request')
+  } finally {
+    await mounted.unmount()
+  }
+
+  const okMounted = await mount(200, 'conversation.view', makeProps([{
+    id: 'r-ok', time: Date.now(), sessionId: 'sess-1', tool: 'bash',
+    arguments: '{"command":"ls"}', approve: true, fallback: false,
+    reason: '安全', source: 'ai', durationMs: 9, provider: 'ai', model: 'glm-5.3-flash',
+  }]))
+  try {
+    const card = globalThis.document.querySelector('.dshst-record')
+    assert.equal(card?.querySelector('.dshst-recordDebug'), null, 'a settled record has no details entry')
+    assert.match(card?.querySelector('.dshst-recordHead')?.textContent ?? '', /ai glm-5\.3-flash/, 'a settled AI record shows the route too')
+  } finally {
+    await okMounted.unmount()
+  }
+})
+
+test('the model settings become linked dropdowns with an inherit default', async () => {
+  // provider 下拉列出平台目录里的 provider；选定后 model 下拉联动列出该 provider 的模型；
+  // 两者的空值都是「继承会话」。目录不可用时回退自由文本输入。
+  const form = makeConfigForm({ enabled: true })
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form,
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records: [], hasMore: false }),
+    clearRecords: async () => {},
+    fetchModelCatalog: async () => ({
+      groups: [
+        { id: 'ai', models: [{ id: 'glm-5.3-flash' }, { id: 'glm-4.7' }] },
+        { id: 'deepseek', models: [{ id: 'deepseek-chat' }] },
+      ],
+    }),
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
+  })
+  try {
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const settingsTab = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '设置')
+    assert.ok(settingsTab, 'the settings sub-tab is rendered')
+    click(settingsTab)
+    await settle(150)
+
+    const selects = [...globalThis.document.querySelectorAll('.dshst-view select')]
+    const providerSelect = selects.find(s => [...s.options].some(o => o.value === 'deepseek'))
+    assert.ok(providerSelect, 'the provider field renders as a select fed by the catalog')
+    const providerValues = [...providerSelect.options].map(o => o.value)
+    assert.deepEqual(providerValues, ['', 'ai', 'deepseek'], 'the inherit option comes first, then every provider')
+    assert.equal(providerSelect.options[0].textContent, '继承会话', 'the empty value is labelled 继承会话')
+    assert.equal(providerSelect.value, '', 'an empty stored provider shows 继承会话')
+
+    // With the provider inherited the model inherits with it and is locked:
+    // a disabled single-option select.
+    const inheritModelSelect = [...globalThis.document.querySelectorAll('.dshst-view select')]
+      .find(s => s.options.length === 1 && s.options[0].textContent === '继承会话')
+    assert.ok(inheritModelSelect, 'with the provider inherited the model select offers only 继承会话')
+    assert.ok(inheritModelSelect.disabled, 'the inherited model select is not editable')
+
+    // Picking a provider links the model dropdown to that provider's models —
+    // no 继承会话 option there (a session model is not from this provider's
+    // namespace) — and auto-picks the provider's first model.
+    providerSelect.value = 'ai'
+    providerSelect.dispatchEvent(new globalThis.window.Event('change', { bubbles: true }))
+    await settle(50)
+    const modelSelect = [...globalThis.document.querySelectorAll('.dshst-view select')]
+      .find(s => [...s.options].some(o => o.value === 'glm-5.3-flash'))
+    assert.ok(modelSelect, 'picking a provider turns the model field into a select')
+    assert.deepEqual(
+      [...modelSelect.options].map(o => o.value),
+      ['glm-5.3-flash', 'glm-4.7'],
+      'the model dropdown lists exactly the selected provider’s models, no inherit option',
+    )
+    assert.equal(modelSelect.value, 'glm-5.3-flash', 'an empty stored model auto-picks the provider’s first model')
+
+    // Back to 继承会话: the model clears and the pair inherits together.
+    providerSelect.value = ''
+    providerSelect.dispatchEvent(new globalThis.window.Event('change', { bubbles: true }))
+    await settle(50)
+    const backToInherit = [...globalThis.document.querySelectorAll('.dshst-view select')]
+      .find(s => s.options.length === 1 && s.options[0].textContent === '继承会话')
+    assert.ok(backToInherit, 'returning to 继承会话 restores the paired inherit select')
+  } finally {
+    await mounted.unmount()
+  }
+
+  // Catalog failure → both fields fall back to free-text inputs.
+  const fallbackMounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records: [], hasMore: false }),
+    clearRecords: async () => {},
+    fetchModelCatalog: async () => { throw new Error('catalog unavailable') },
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
+  })
+  try {
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const settingsTab = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '设置')
+    click(settingsTab)
+    await settle(150)
+    const html = globalThis.document.getElementById('root').innerHTML
+    const selects = [...globalThis.document.querySelectorAll('.dshst-view select')]
+    assert.ok(!selects.some(s => [...s.options].some(o => o.textContent === '继承会话')), 'a failed catalog leaves no model dropdowns')
+    assert.match(html, /留空 = 继承主代理的 provider/, 'the provider field fell back to its free-text input')
+  } finally {
+    await fallbackMounted.unmount()
+  }
+})
+
 test('the trail head offers an export of the loaded records', async () => {
   // 导出 downloads the session's stored trail file straight from the host
   // route; with no records the button sits disabled.

@@ -22,8 +22,8 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { parseDecisionText } from './decision.ts'
 import type { ReviewDecision } from './types.ts'
 
-/** The policy the reviewer answers under. */
-const REVIEW_SYSTEM = [
+/** The policy the reviewer answers under, sent as the request's system message. */
+export const REVIEW_SYSTEM = [
   '你是工具调用安全审核器。你会看到一次待执行的工具调用与审批标准。',
   '判断该调用是否安全、是否应当执行。',
   '只输出一个 JSON 对象，不要输出任何其它文字，也不要使用 Markdown 代码块：',
@@ -52,6 +52,12 @@ export interface ReviewOutcome {
   durationMs: number
   /** The model's raw answer, empty when the request produced none. */
   answer: string
+  /** The model's reasoning text, empty when the stream carried none. */
+  thinking: string
+  /** Whether the request failed to produce a settled verdict (timeout, error, truncation, unparsable). */
+  failed: boolean
+  /** The failure diagnostic, empty on a settled verdict. */
+  failure: string
 }
 
 /** The subset of the host LLM service this plugin uses. */
@@ -72,6 +78,10 @@ class AnswerCollector {
   private readonly deltas = new Map<number, string>()
   /** The assembled text of each block, when the adapter delivered one. */
   private readonly blocks = new Map<number, string>()
+  /** The reasoning text carried by each block, in arrival order. */
+  private readonly reasoningDeltas = new Map<number, string>()
+  /** The assembled reasoning text of each block, when the adapter delivered one. */
+  private readonly reasoningBlocks = new Map<number, string>()
   /** The terminal finish reason, when the stream delivered one. */
   reason: { kind: string; failure?: unknown } | undefined
 
@@ -81,9 +91,14 @@ class AnswerCollector {
       this.deltas.set(chunk.index, (this.deltas.get(chunk.index) ?? '') + chunk.text)
       return
     }
+    if (chunk.type === 'reasoning-delta') {
+      this.reasoningDeltas.set(chunk.index, (this.reasoningDeltas.get(chunk.index) ?? '') + chunk.text)
+      return
+    }
     if (chunk.type === 'block-end') {
       const block = chunk.block as { type?: string; text?: unknown } | undefined
       if (block?.type === 'text' && typeof block.text === 'string') this.blocks.set(chunk.index, block.text)
+      else if (block?.type === 'reasoning' && typeof block.text === 'string') this.reasoningBlocks.set(chunk.index, block.text)
       return
     }
     if (chunk.type === 'finish') this.reason = chunk.reason as { kind: string; failure?: unknown }
@@ -95,6 +110,17 @@ class AnswerCollector {
     const parts: string[] = []
     for (const index of indexes) {
       const text = this.blocks.get(index) ?? this.deltas.get(index) ?? ''
+      if (text.trim().length > 0) parts.push(text)
+    }
+    return parts.join('\n').trim()
+  }
+
+  /** The reasoning's text, newest block last — same folding rules as the answer. */
+  thinking(): string {
+    const indexes = [...new Set([...this.reasoningDeltas.keys(), ...this.reasoningBlocks.keys()])].sort((left, right) => left - right)
+    const parts: string[] = []
+    for (const index of indexes) {
+      const text = this.reasoningBlocks.get(index) ?? this.reasoningDeltas.get(index) ?? ''
       if (text.trim().length > 0) parts.push(text)
     }
     return parts.join('\n').trim()
@@ -153,29 +179,40 @@ export async function startReviewer(ctx: Context, request: ReviewerRequest): Pro
 
     const durationMs = Date.now() - startedAt
     const text = answer.text()
+    const thinking = answer.thinking()
     const reason = answer.reason
+    let failure = ''
 
     if (controller.signal.aborted && reason?.kind !== 'stop') {
+      failure = `审核超时（>${request.timeoutMs}ms）`
       return {
         decision: { approve: false, reason: `审核超时（>${request.timeoutMs}ms），已拒绝` },
         durationMs,
         answer: text,
+        thinking,
+        failed: true,
+        failure,
       }
     }
     if (reason?.kind === 'error' || reason?.kind === 'aborted') {
+      failure = describeFailure(reason, text)
       return {
         decision: { approve: false, fallback: true, reason: `审核服务异常：${describeFailure(reason, text)}` },
         durationMs,
         answer: text,
+        thinking,
+        failed: true,
+        failure,
       }
     }
 
     const parsed = parseDecisionText(text)
-    if (parsed !== undefined) return { decision: parsed, durationMs, answer: text }
+    if (parsed !== undefined) return { decision: parsed, durationMs, answer: text, thinking, failed: false, failure }
 
     if (reason?.kind === 'max-tokens') {
       // A reasoning-heavy reviewer can spend the whole budget thinking and
       // never answer; the remedy is a larger maxTokens, not a larger timeout.
+      failure = `输出被截断（maxTokens=${request.maxTokens}）`
       return {
         decision: {
           approve: false,
@@ -184,26 +221,41 @@ export async function startReviewer(ctx: Context, request: ReviewerRequest): Pro
         },
         durationMs,
         answer: text,
+        thinking,
+        failed: true,
+        failure,
       }
     }
+    failure = '输出不可解析'
     return {
       decision: { approve: false, fallback: true, reason: '无法解析审批结果，回退人工审批' },
       durationMs,
       answer: text,
+      thinking,
+      failed: true,
+      failure,
     }
   } catch (error) {
     const durationMs = Date.now() - startedAt
     if (controller.signal.aborted) {
+      const failure = `审核超时（>${request.timeoutMs}ms）`
       return {
         decision: { approve: false, reason: `审核超时（>${request.timeoutMs}ms），已拒绝` },
         durationMs,
         answer: '',
+        thinking: '',
+        failed: true,
+        failure,
       }
     }
+    const failure = `审核服务异常：${String(error).slice(0, 100)}`
     return {
       decision: { approve: false, fallback: true, reason: `审核服务异常：${String(error).slice(0, 100)}` },
       durationMs,
       answer: '',
+      thinking: '',
+      failed: true,
+      failure,
     }
   } finally {
     clearTimeout(timeoutId)

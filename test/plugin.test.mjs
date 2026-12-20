@@ -492,7 +492,7 @@ test('the configured provider and model win over the session route', async (t) =
 
 test('an incomplete route fails fast and never sends a request', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-'))
-  const { ctx, calls, settings } = await bootstrap(t, { home })
+  const { ctx, calls, settings } = await bootstrap(t, { home, config: { deleteReviewRecords: false } })
   const agent = fakeAgent('sess-1', '/workspaces/demo')
   agent.options = {}
   agent.model = { current: () => undefined }
@@ -501,6 +501,11 @@ test('an incomplete route fails fast and never sends a request', async (t) => {
   assert.match(result.reason, /路由不完整/)
   assert.equal(calls.requests.length, 0)
   assert.equal(tallyOf(settings, 'sess-1').errorDenied, 1)
+  const records = readRecords(home, 'sess-1')
+  assert.equal(records.length, 1)
+  assert.equal(records[0].error?.provider, undefined)
+  assert.equal(records[0].error?.model, undefined)
+  assert.match(records[0].error?.failure ?? '', /路由不完整/, 'the route diagnostic is recorded for debugging')
 })
 
 test('the provider display name is rewritten to the runtime id', async (t) => {
@@ -736,6 +741,42 @@ test('a human verdict is recorded with its own source', async (t) => {
   assert.equal(records[0].source, 'human')
   assert.equal(records[0].approve, true)
   assert.equal(records[0].fallback, true)
+})
+
+test('a failed review records the request and the model answer for debugging', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-'))
+  const { ctx, llm, approval } = await bootstrap(t, { home, config: { deleteReviewRecords: false } })
+  llm.next = { text: '模型输出无法解析', finish: 'stop' }
+  approval.nextOutcome = 'rejected'
+  const agent = fakeAgent('sess-1', '/workspaces/demo')
+  await preExecute(ctx, makeExec(agent))
+  const records = readRecords(home, 'sess-1')
+  assert.equal(records.length, 1)
+  assert.equal(records[0].fallback, true)
+  const error = records[0].error
+  assert.ok(error, 'the fallback record carries the debug detail')
+  assert.equal(error.provider, 'ai')
+  assert.equal(error.model, 'glm-5.3-flash')
+  assert.equal(error.temperature, 0)
+  assert.equal(typeof error.maxTokens, 'number')
+  assert.match(error.system, /你是工具调用安全审核器/, 'the system message is the exact policy sent to the model')
+  assert.match(error.prompt, /请审查以下工具调用请求/, 'the prompt is the exact review request')
+  assert.match(error.prompt, /ls -la/, 'the prompt carries the reviewed call')
+  assert.equal(error.response, '模型输出无法解析')
+  assert.equal(error.thinking, '')
+  assert.match(error.failure ?? '', /输出不可解析/)
+})
+
+test('a settled AI review records no debug detail', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-'))
+  const { ctx, llm } = await bootstrap(t, { home, config: { deleteReviewRecords: false } })
+  llm.next = { text: '{"approve":false,"reason":"会删除数据"}', finish: 'stop' }
+  const agent = fakeAgent('sess-1', '/workspaces/demo')
+  await preExecute(ctx, makeExec(agent))
+  const records = readRecords(home, 'sess-1')
+  assert.equal(records.length, 1)
+  assert.equal(records[0].source, 'ai')
+  assert.equal(records[0].error, undefined)
 })
 
 test('the records live in the plugin directory, one file per session', async (t) => {

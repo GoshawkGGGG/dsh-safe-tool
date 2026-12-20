@@ -27,7 +27,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { basename, join } from 'node:path'
 import { createReadStream, existsSync, readFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { needsReview, isAutoAllowed, hashArgs } from './filter.ts'
-import { startReviewer } from './reviewer.ts'
+import { REVIEW_SYSTEM, startReviewer } from './reviewer.ts'
 import { ApprovalCache } from './cache.ts'
 import { bindStatsSettings, clearStats, recordStats, deleteStats, readAllStats, sessionsSchema, type StatsSettings } from './stats.ts'
 import { appendRecord, clearRecords, clipArguments, listRecordPage, pluginDataDir, sessionRecordsPath, summarizeRecords } from './records.ts'
@@ -516,7 +516,8 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
     // an incomplete pair, or a provider given as its display name, would
     // otherwise make every review fail to resolve and silently surface as a
     // misleading review failure. Fail fast with an actionable message instead.
-    const resolved = await resolveReviewerRoute(ctx, routeForReviewer(cfg, exec.agent))
+    const rawRoute = routeForReviewer(cfg, exec.agent)
+    const resolved = await resolveReviewerRoute(ctx, rawRoute)
     if (typeof resolved === 'string') {
       // A config error is a review error: the review never ran, so record it
       // as an error-denied so the header stats reflect the failure instead of
@@ -534,6 +535,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
         reason: resolved,
         source: 'system',
         durationMs: 0,
+        error: { provider: rawRoute.provider, model: rawRoute.model, failure: resolved },
       })
       return { kind: 'deny' as const, reason: resolved }
     }
@@ -557,6 +559,10 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
     // Run the review request (exec.agent is guaranteed non-null by guard above)
     let decision: ReviewDecision
     let durationMs = 0
+    // Failed reviews carry the exact request and whatever the model produced
+    // (reasoning included) into the trail, so an operator can reconstruct a
+    // failure; settled reviews record nothing extra.
+    let errorDetail: ReviewRecord['error'] | undefined
     try {
       const outcome = await startReviewer(ctx, {
         prompt,
@@ -567,9 +573,31 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       })
       decision = outcome.decision
       durationMs = outcome.durationMs
+      if (outcome.failed) {
+        errorDetail = {
+          provider: route.provider,
+          model: route.model,
+          temperature: 0,
+          maxTokens: cfg.maxTokens,
+          system: REVIEW_SYSTEM,
+          prompt,
+          thinking: outcome.thinking,
+          response: outcome.answer,
+          failure: outcome.failure,
+        }
+      }
     } catch (error) {
       // The review could not start — fail closed for security
       decision = { approve: false, reason: `审核启动失败，默认拒绝: ${String(error).slice(0, 80)}` }
+      errorDetail = {
+        provider: route.provider,
+        model: route.model,
+        temperature: 0,
+        maxTokens: cfg.maxTokens,
+        system: REVIEW_SYSTEM,
+        prompt,
+        failure: String(error).slice(0, 100),
+      }
     }
 
     // Nothing is cached here: the decision may still be a fallback (review
@@ -633,6 +661,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
             provider: route.provider,
             model: route.model,
             durationMs,
+            ...(errorDetail !== undefined ? { error: errorDetail } : {}),
           })
           if (outcome === 'allowed-once') {
             if (agentId) {
@@ -671,6 +700,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
             provider: route.provider,
             model: route.model,
             durationMs,
+            ...(errorDetail !== undefined ? { error: errorDetail } : {}),
           })
           return {
             kind: 'deny' as const,
@@ -692,6 +722,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
         provider: route.provider,
         model: route.model,
         durationMs,
+        ...(errorDetail !== undefined ? { error: errorDetail } : {}),
       })
       return {
         kind: 'deny' as const,
@@ -715,6 +746,7 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
       provider: route.provider,
       model: route.model,
       durationMs,
+      ...(errorDetail !== undefined ? { error: errorDetail } : {}),
     })
     if (agentId) {
       cache.set(agentId, exec.name, argsHash, { decision, source: 'ai' })

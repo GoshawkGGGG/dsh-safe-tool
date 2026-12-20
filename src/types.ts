@@ -121,4 +121,27 @@ export interface ReviewRecord {
   model?: string | undefined
   /** How long the review took, in milliseconds. */
   durationMs: number
+  /**
+   * Debug detail for failed reviews: the exact request and whatever the model
+   * produced (reasoning included). Absent on settled reviews — only the
+   * error paths carry it, so operators can reconstruct a failure.
+   */
+  error?: {
+    /** The model route the request targeted (raw configured values, before resolution). */
+    provider?: string | undefined
+    model?: string | undefined
+    /** Request parameters as sent to the llm service. */
+    temperature?: number | undefined
+    maxTokens?: number | undefined
+    /** The system message the request carried. */
+    system?: string | undefined
+    /** The full review prompt that was (or would have been) sent. */
+    prompt?: string | undefined
+    /** The model's reasoning text, empty when the stream carried none. */
+    thinking?: string | undefined
+    /** The model's answer text, empty when the request produced none. */
+    response?: string | undefined
+    /** The failure diagnostic (route error, finish reason detail, or thrown error). */
+    failure?: string | undefined
+  } | undefined
 }

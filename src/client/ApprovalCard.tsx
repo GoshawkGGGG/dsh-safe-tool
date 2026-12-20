@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ConfigPageForm } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { SnapshotStore } from './store.ts'
-import { SettingsEditor } from './SettingsEditor.tsx'
+import { SettingsEditor, type SettingsFace } from './SettingsEditor.tsx'
 import { StatsManager, type StatsManagerInjected } from './StatsManager.tsx'
 import { CriteriaCard } from './CriteriaCard.tsx'
 
@@ -28,6 +28,8 @@ export interface ApprovalCardProps {
   t: (key: string) => string
   view: 'summary' | 'page'
   form: ConfigPageForm | undefined
+  /** The platform model catalog for the provider/model dropdowns (optional). */
+  fetchModelCatalog?: SettingsFace['fetchCatalog']
   /** Stats bridge face for the tally manager. */
   stats: {
     fetchStats: StatsManagerInjected['fetchStats']
@@ -68,7 +70,7 @@ export function ApprovalCardSummary({ t, unsaved }: { t: (key: string) => string
   )
 }
 
-export function ApprovalCard({ t, view, form, stats }: ApprovalCardProps): ReactNode {
+export function ApprovalCard({ t, view, form, fetchModelCatalog, stats }: ApprovalCardProps): ReactNode {
   const [dirty, setDirty] = useState(false)
 
   // Mirror the dirty flag into the shared store so the row summary can show
@@ -111,6 +113,7 @@ export function ApprovalCard({ t, view, form, stats }: ApprovalCardProps): React
           onDirtyChange={setDirty}
           face={{
             snapshot: form.state,
+            fetchCatalog: fetchModelCatalog,
             mutate: async ops => {
               try {
                 return await form.mutate(ops)
