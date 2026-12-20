@@ -107,7 +107,7 @@ export function CriteriaCard({ t }: { t: (key: string) => string }): ReactNode {
     : ''
 
   return (
-    <details className={CSS.group} style={{ marginTop: '8px' }} onToggle={onToggle}>
+    <details className={CSS.group} onToggle={onToggle}>
       <summary className={CSS.groupHeader}>
         <span className={CSS.groupTitle}>{t('t116')}</span>
       </summary>

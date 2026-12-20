@@ -23,6 +23,12 @@ export interface StatsManagerInjected {
   fetchStats: () => Promise<Record<string, ApprovalStats>>
   /** The stored review records, summarised per session. */
   fetchReviewSummary: () => Promise<ReviewSummary[]>
+  /**
+   * The platform's current session titles, keyed by session id. Optional:
+   * rows fall back to the raw id when the face (or the platform call) is
+   * unavailable.
+   */
+  fetchTitles?: (() => Promise<Record<string, string>>) | undefined
 }
 
 const CSS = {
@@ -52,16 +58,21 @@ export function StatsManager({ t, face }: { t: (key: string) => string; face: St
   const [statsState, setStatsState] = useState<{
     sessions: Record<string, ApprovalStats>
     records: Record<string, ReviewSummary>
+    titles: Record<string, string>
     loading: boolean
     selected: Record<string, boolean>
-  }>({ sessions: {}, records: {}, loading: true, selected: {} })
+  }>({ sessions: {}, records: {}, titles: {}, loading: true, selected: {} })
 
   const loadStats = useCallback(async () => {
     try {
-      const [sessions, summaries] = await Promise.all([face.fetchStats(), face.fetchReviewSummary()])
+      const [sessions, summaries, titles] = await Promise.all([
+        face.fetchStats(),
+        face.fetchReviewSummary(),
+        (face.fetchTitles?.() ?? Promise.resolve({})).catch(() => ({} as Record<string, string>)),
+      ])
       const records: Record<string, ReviewSummary> = {}
       for (const summary of summaries) records[summary.sessionId] = summary
-      setStatsState(s => ({ ...s, sessions, records, loading: false }))
+      setStatsState(s => ({ ...s, sessions, records, titles, loading: false }))
     } catch {
       setStatsState(s => ({ ...s, loading: false }))
     }
@@ -110,7 +121,7 @@ export function StatsManager({ t, face }: { t: (key: string) => string; face: St
   }))
 
   return (
-    <details className={CSS.group} style={{ marginTop: '8px' }} open>
+    <details className={CSS.group} open>
       <summary className={CSS.groupHeader}>
         <span className={CSS.groupTitle}>{t('t107')}</span>
       </summary>
@@ -131,7 +142,10 @@ export function StatsManager({ t, face }: { t: (key: string) => string; face: St
                       checked={!!statsState.selected[sessionId]}
                       onChange={() => toggleSelect(sessionId)}
                     />
-                    <span className="dshst-statId">{sessionId.slice(0, 8)}…</span>
+                    <span className="dshst-statName" title={sessionId}>
+                      {statsState.titles[sessionId] ? <span className="dshst-statTitle">{statsState.titles[sessionId]}</span> : null}
+                      <span className="dshst-statId">{sessionId}</span>
+                    </span>
                     <span className="dshst-statMeta">
                       <span>{t('t50')} <b>{stat?.total ?? 0}</b></span>
                       <span>{t('t106')} <b>{summary?.count ?? 0}</b></span>

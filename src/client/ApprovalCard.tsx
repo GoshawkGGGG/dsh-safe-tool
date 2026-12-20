@@ -32,6 +32,7 @@ export interface ApprovalCardProps {
   stats: {
     fetchStats: StatsManagerInjected['fetchStats']
     fetchReviewSummary: StatsManagerInjected['fetchReviewSummary']
+    fetchTitles?: StatsManagerInjected['fetchTitles']
     /** Shared "unsaved" flag (the row summary and the editor are two mounts). */
     unsaved: SnapshotStore<boolean>
   }
@@ -42,6 +43,7 @@ export type { ReviewSummary } from './StatsManager.tsx'
 const CSS = {
   card: 'dshst-card',
   body: 'dshst-body',
+  stack: 'dshst-stack',
   group: 'dshst-group',
   groupHeader: 'dshst-groupHeader',
   groupTitle: 'dshst-groupTitle',
@@ -103,26 +105,28 @@ export function ApprovalCard({ t, view, form, stats }: ApprovalCardProps): React
 
   return (
     <>
-      <SettingsEditor
-        t={t}
-        onDirtyChange={setDirty}
-        face={{
-          snapshot: form.state,
-          mutate: async ops => {
-            try {
-              return await form.mutate(ops)
-            } catch {
-              return false
-            }
-          },
-        }}
-      />
+      <div className={CSS.stack}>
+        <SettingsEditor
+          t={t}
+          onDirtyChange={setDirty}
+          face={{
+            snapshot: form.state,
+            mutate: async ops => {
+              try {
+                return await form.mutate(ops)
+              } catch {
+                return false
+              }
+            },
+          }}
+        />
 
-      <CriteriaCard t={t} />
+        <CriteriaCard t={t} />
 
-      {/* ── 审批统计与审核记录：收在卡片最底 ── */}
-      <StatsManager t={t} face={stats} />
-      {writable ? null : <p className={CSS.hint}>{t('t3')}</p>}
+        {/* ── 审批统计与审核记录：收在卡片最底 ── */}
+        <StatsManager t={t} face={stats} />
+        {writable ? null : <p className={CSS.hint}>{t('t3')}</p>}
+      </div>
     </>
   )
 }

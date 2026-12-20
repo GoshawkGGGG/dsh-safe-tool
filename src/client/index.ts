@@ -57,7 +57,7 @@ import { UpdateTab, type GitVersion, type InstalledBundle, type UpdateTabInjecte
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { ReviewRecord } from '../types.ts'
 
-export const inject = ['slots', 'configForms', 'remote', 'locale'] as const
+export const inject = ['slots', 'configForms', 'remote', 'sessions', 'locale'] as const
 
 /** The Loader entry id this bundle's patch declares — also the settings namespace. */
 const ENTRY_ID = 'dsh-safe-tool'
@@ -144,6 +144,7 @@ const css = [
   '.dshst-card{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);border-radius:8px;min-width:0;transition:border-color .16s,background .16s;overflow:hidden}',
   '.dshst-body{flex-direction:column;gap:14px;padding:14px 14px 12px;display:flex}',
   '.dshst-groups{display:flex;flex-direction:column;gap:8px}',
+  '.dshst-stack{display:flex;flex-direction:column;gap:8px}',
   '.dshst-group{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);border-radius:8px;min-width:0;overflow:hidden;transition:border-color .16s,background .16s}',
   '.dshst-group[open]{border-color:var(--dsw-alias-border-l1)}',
   '.dshst-groupHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;margin:0;cursor:pointer;list-style:none;user-select:none;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;transition:background-color .13s}',
@@ -218,10 +219,12 @@ const css = [
   '.dshst-recordArgs{margin:0;padding:8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}',
   '.dshst-updateTab{display:flex;flex-direction:column;gap:8px}',
   '.dshst-statList{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px;background:var(--dsw-alias-bg-layer-1)}',
-  '.dshst-statRow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--dsw-alias-label-primary)}',
+  '.dshst-statRow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--dsw-alias-label-primary);flex-wrap:wrap}',
   '.dshst-statRow:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-  '.dshst-statId{font-family:monospace;font-size:12px;color:var(--dsw-alias-label-primary)}',
-  '.dshst-statMeta{display:flex;align-items:center;gap:12px;flex:1;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
+  '.dshst-statName{display:flex;flex-direction:column;gap:1px;flex:1 1 200px;min-width:0}',
+  '.dshst-statTitle{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.dshst-statId{font-family:monospace;font-size:11px;color:var(--dsw-alias-label-tertiary);word-break:break-all}',
+  '.dshst-statMeta{display:flex;align-items:center;gap:12px;flex:none;margin-left:auto;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
   '.dshst-statMeta b{font-weight:600;color:var(--dsw-alias-label-primary)}',
 ].join('')
 
@@ -305,7 +308,26 @@ export function apply(ctx: ClientContext): void {
   )
   const t = ctx.locale.bind(LOCALE_NAMESPACE)
 
-  const statsFace = { t, fetchStats, fetchReviewSummary, unsaved: unsavedStore }
+  // The platform session list carries each session's current title; joining
+  // it into the stats rows makes them recognizable. Failures degrade to ids.
+  const fetchSessionTitles = async (): Promise<Record<string, string>> => {
+    const titles: Record<string, string> = {}
+    // The runtime `sessions` face is the session-controller's: its list store
+    // folds every session's displayTitle (durable title → project basename →
+    // id — the field the sidebar rows render). The dsh-session augmentation
+    // types this member as the live SessionStore instead, so read it through
+    // a local structural type.
+    const list = (ctx.sessions as unknown as {
+      list: { getSnapshot(): { byId: Record<string, { displayTitle?: unknown }> } }
+    }).list
+    for (const [id, summary] of Object.entries(list.getSnapshot().byId)) {
+      if (typeof summary.displayTitle === 'string' && summary.displayTitle.length > 0) {
+        titles[id] = summary.displayTitle
+      }
+    }
+    return titles
+  }
+  const statsFace = { t, fetchStats, fetchReviewSummary, fetchTitles: fetchSessionTitles, unsaved: unsavedStore }
 
   // Settings card. `plugins.row.config` is keyed by `<package>#<row id>`; the
   // page owner passes the live form face (`view: 'summary' | 'page'`).
@@ -349,7 +371,7 @@ export function apply(ctx: ClientContext): void {
     hooks: { reviewRevision: revisionStore },
     fetchRecords,
     clearRecords: clearSessionRecords,
-    stats: { fetchStats, fetchReviewSummary },
+    stats: { fetchStats, fetchReviewSummary, fetchTitles: fetchSessionTitles },
     form,
   }
   let viewDispose: (() => void) | undefined
