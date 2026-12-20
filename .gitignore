@@ -5,3 +5,4 @@ lib/
 *.tgz
 checksums.txt
 docs/architecture.md
+docs/dsh-plugin-dev-references/

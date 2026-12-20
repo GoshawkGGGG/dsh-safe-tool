@@ -135,6 +135,8 @@ test('real cordis: the bridge routes are all registered', async (t) => {
     '/api/dsh-safe-tool-settings/reviews-list',
     '/api/dsh-safe-tool-settings/reviews-summary',
     '/api/dsh-safe-tool-settings/reviews-clear',
+    '/api/dsh-safe-tool-settings/criteria-read',
+    '/api/dsh-safe-tool-settings/criteria-write',
     '/api/dsh-safe-tool-settings/git-versions',
   ]) {
     assert.ok(stack.calls.bridgeRoutes.includes(route), `bridge route ${route} registered`)

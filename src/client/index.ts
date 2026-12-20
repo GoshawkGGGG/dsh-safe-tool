@@ -6,9 +6,11 @@
  *   page owner supplies a live `ConfigPageForm` face over the Host entry's
  *   configuration.
  * - The in-session review view registers into the `conversation.view` slot —
- *   the row of Conversation target Views beside Chat and Trajectory. It is
- *   registered only while the plugin is enabled, and it carries this session's
- *   review trail plus the plugin's settings as two peer tabs.
+ *   the row of Conversation target Views beside Chat and Trajectory. Whether
+ *   it is registered follows the config form: the trail switch hides it
+ *   outright, and the "only while enabled" switch decides whether a disabled
+ *   plugin also hides it. It carries this session's review trail plus the
+ *   plugin's settings as two peer tabs.
  * - The Plugins page's update tab registers into `plugins.tab`: it offers the
  *   repository's newer releases as official git updates.
  * - The session-header approval button keeps its slot
@@ -153,11 +155,12 @@ const css = [
   '.dshst-group[open]>.dshst-groupHeader::after{transform:rotate(45deg);margin-bottom:0}',
   '.dshst-group[open]>.dshst-groupHeader{border-bottom:1px solid var(--dsw-alias-border-l2)}',
   '.dshst-groupTitle{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;letter-spacing:.01em}',
-  '.dshst-group>.dshst-body{padding:14px 14px 12px 26px;margin-left:2px;border-left:1px solid var(--dsw-alias-border-l2)}',
+  '.dshst-groups>.dshst-group>.dshst-body{padding:14px 14px 12px 26px;margin-left:2px;border-left:1px solid var(--dsw-alias-border-l2)}',
   '.dshst-footer{justify-content:space-between;align-items:center;gap:8px;display:flex;flex-wrap:wrap}',
   '.dshst-footerRight{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
   '.dshst-failed{color:var(--dsw-alias-state-error-primary);font-size:12px}',
   '.dshst-field{flex-direction:column;gap:4px;min-width:0;display:flex}',
+  '.dshst-fieldSub{margin-left:18px}',
   '.dshst-label{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500}',
   '.dshst-switch{position:relative;width:36px;height:20px;flex:none;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);padding:0;cursor:pointer;transition:background-color .15s,border-color .15s;vertical-align:middle}',
   '.dshst-switchOn{background:var(--dsw-alias-state-success-container);border-color:var(--dsw-alias-state-success-primary)}',
@@ -166,8 +169,8 @@ const css = [
   '.dshst-switchKnob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-label-primary);transition:transform .15s}',
   '.dshst-switchOn .dshst-switchKnob{transform:translateX(16px);background:var(--dsw-alias-state-success-primary)}',
   '.dshst-switchLabel{margin-left:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
-  '.dshst-select{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
-  '.dshst-input{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
+  '.dshst-select{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%;box-sizing:border-box}',
+  '.dshst-input{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%;box-sizing:border-box}',
   '.dshst-input:disabled,.dshst-select:disabled{opacity:.6;cursor:default}',
   '.dshst-sizeRow{display:flex;align-items:center;gap:8px}',
   '.dshst-sizeRow .dshst-input{flex:1;min-width:0}',
@@ -183,14 +186,19 @@ const css = [
   '.dshst-discard:disabled{opacity:.5;cursor:default}',
   '.dshst-pending{color:var(--dsw-alias-state-warn-primary);white-space:nowrap;flex:none;font-size:12px;margin-left:6px}',
   '.dshst-summary{color:var(--dsw-alias-label-tertiary);font-size:13px}',
-  '.dshst-view{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden;padding:8px 16px 0;box-sizing:border-box}',
+  '.dshst-view{display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;overflow:hidden;padding:8px 16px calc(var(--dsh-composer-height,152px) + 8px);box-sizing:border-box}',
   '.dshst-viewHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 2px}',
+  '.dshst-headActions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}',
+  '.dshst-criteriaText{font-family:var(--dsw-alias-font-mono,monospace);min-height:270px;resize:vertical;white-space:pre-wrap;line-height:1.5;padding:8px 7px}',
+  '.dshst-note{flex:1;font-size:12px;color:var(--dsw-alias-label-tertiary)}',
+  '.dshst-noteDirty{color:var(--dsw-alias-state-error-primary)}',
   '.dshst-subtabs{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--dsw-alias-bg-layer-1)}',
   '.dshst-subtab{font:inherit;font-size:13px;cursor:pointer;padding:4px 12px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);transition:background-color .13s,color .13s}',
   '.dshst-subtab:hover{background:var(--dsw-alias-interactive-bg-hover)}',
   '.dshst-subtab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}',
   '.dshst-subtabOn{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);font-weight:600}',
-  '.dshst-viewBody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;scrollbar-gutter:stable;padding-bottom:calc(var(--dsh-composer-height, 152px) + 16px)}',
+  '.dshst-viewBody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;scrollbar-gutter:stable}',
+  '.dshst-viewBody>*{flex:none}',
   '.dshst-empty{margin:0;padding:28px 16px;text-align:center;font-size:13px;color:var(--dsw-alias-label-tertiary)}',
   '.dshst-emptyBox{margin:0;padding:32px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}',
   '.dshst-emptyTitle{margin:0;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
@@ -332,23 +340,29 @@ export function apply(ctx: ClientContext): void {
     ),
   )
 
-  // The in-session review view. It exists only while the plugin is enabled:
-  // the master switch is read from the live config form, and the registration
-  // follows it.
+  // The in-session review view. Its visibility follows three switches read
+  // from the live config form: the trail switch hides the view outright; the
+  // "only while enabled" switch decides whether a disabled plugin also hides
+  // it (off keeps the view up even then).
   const viewFace: ReviewViewInjected = {
     t,
     hooks: { reviewRevision: revisionStore },
     fetchRecords,
     clearRecords: clearSessionRecords,
+    stats: { fetchStats, fetchReviewSummary },
     form,
   }
   let viewDispose: (() => void) | undefined
   const syncReviewView = (): void => {
     const snapshot = form.getSnapshot()
-    const enabled = snapshot.status === 'ready'
-      ? (snapshot.value as { enabled?: unknown } | undefined)?.enabled !== false
-      : true
-    if (enabled && viewDispose === undefined) {
+    const value = snapshot.status === 'ready'
+      ? snapshot.value as Record<string, unknown> | undefined
+      : undefined
+    const enabled = value?.enabled !== false
+    const showTrail = value?.showReviewTrail !== false
+    const onlyWhenEnabled = value?.reviewTrailOnlyWhenEnabled !== false
+    const visible = showTrail && (enabled || !onlyWhenEnabled)
+    if (visible && viewDispose === undefined) {
       viewDispose = ctx.slots.inject('conversation.view', () =>
         ctx.slots.register(
           {
@@ -363,7 +377,7 @@ export function apply(ctx: ClientContext): void {
       )
       return
     }
-    if (!enabled && viewDispose !== undefined) {
+    if (!visible && viewDispose !== undefined) {
       viewDispose()
       viewDispose = undefined
     }

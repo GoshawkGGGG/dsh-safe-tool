@@ -117,8 +117,8 @@ function loadClientModule() {
 
 /** Count fetch calls; serves the plugin bridge endpoints. */
 function installFetchCounter() {
-  const state = { urls: [] }
-  globalThis.fetch = async (url) => {
+  const state = { urls: [], bodies: [] }
+  globalThis.fetch = async (url, init) => {
     state.urls.push(String(url))
     const u = String(url)
     if (u.endsWith('/stats-list')) {
@@ -153,6 +153,12 @@ function installFetchCounter() {
     }
     if (u.endsWith('/git-versions')) {
       return { json: async () => ({ ok: true, versions: [] }) }
+    }
+    if (u.endsWith('/criteria-read')) {
+      return { json: async () => ({ ok: true, content: '# 审核标准\n\n保持最小权限。', default: '# 审核标准\n\n保持最小权限。', customized: false }) }
+    }
+    if (u.endsWith('/criteria-write') || u.endsWith('/criteria-reset') || u.endsWith('/reviews-clear')) {
+      state.bodies.push({ route: u.slice(u.lastIndexOf('/')), body: init && typeof init.body === 'string' ? init.body : '{}' })
     }
     return { json: async () => ({ ok: true }) }
   }
@@ -340,7 +346,7 @@ test('saving the settings card does not storm the Host with requests', async () 
     await new Promise(r => setTimeout(r, 400))
 
     assert.equal(mutations, 1, 'exactly one write for one save')
-    assert.equal(savedOps.length, 17, 'only the 17 user fields are written')
+    assert.equal(savedOps.length, 19, 'only the 19 user fields are written')
     assert.ok(
       !savedOps.some(op => op.path[0] === 'sessions'),
       'the card never writes the tallies field it does not own',
@@ -357,7 +363,9 @@ test('saving the settings card does not storm the Host with requests', async () 
 
 test('the card lists the counters and the records of a session together', async () => {
   // The trail and the counters describe the same reviews, so the plugin page
-  // shows them in one row and clears them with one action.
+  // shows them in one row and clears them with one action. The manager sits
+  // at the very bottom of the card as a collapsible group, expanded by
+  // default like the editor's own master-switch group.
   const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: makePageForm(READY_CONFIG) })
   try {
     const html = globalThis.document.getElementById('root').innerHTML
@@ -368,6 +376,16 @@ test('the card lists the counters and the records of a session together', async 
     assert.ok(
       mounted.counter.urls.some(url => url.endsWith('/reviews-summary')),
       'the manager reads the stored records',
+    )
+
+    const details = [...globalThis.document.querySelectorAll('details.dshst-group')]
+      .find(d => d.querySelector('summary')?.textContent === '审批统计与审核记录')
+    assert.ok(details, 'the manager renders as a collapsible group')
+    assert.equal(details.open, true, 'the manager is expanded by default')
+    const detailsInOrder = [...globalThis.document.querySelectorAll('details.dshst-group')]
+    assert.ok(
+      detailsInOrder.indexOf(details) === detailsInOrder.length - 1,
+      'the manager is the last collapsible card on the page',
     )
   } finally {
     await mounted.unmount()
@@ -478,6 +496,230 @@ test('the size unit dropdown defaults to MB', async () => {
     const unitSelect = sizeInput.closest('.dshst-sizeRow')?.querySelector('select')
     assert.ok(unitSelect, 'the unit dropdown is rendered')
     assert.equal(unitSelect.value, 'MB', 'the dropdown defaults to MB when nothing is stored')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the trail visibility switches sit behind the record switch with their gate', async () => {
+  // 显示会话界面审核轨迹UI sits right after 删除审核记录, and its 只在插件启用
+  // 时显示 sub-switch hangs below it: the sub is only meaningful while the
+  // trail UI is shown, so it disables with it.
+  const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: makePageForm(READY_CONFIG) })
+  try {
+    const fields = [...globalThis.document.querySelectorAll('.dshst-field')]
+    const byLabel = (label) => fields.find(f => f.querySelector('label')?.textContent === label)
+    const recordField = byLabel('删除审核记录')
+    const trailField = byLabel('显示会话界面审核轨迹UI')
+    const subField = byLabel('只在插件启用时显示')
+    assert.ok(recordField && trailField && subField, 'all three switches render with their labels')
+    assert.ok(
+      fields.indexOf(recordField) < fields.indexOf(trailField) && fields.indexOf(trailField) < fields.indexOf(subField),
+      'the trail switch follows the record switch and the sub-switch follows the trail',
+    )
+    assert.ok(subField.classList.contains('dshst-fieldSub'), 'the sub-switch is visually nested')
+
+    const switchOf = (field) => field.querySelector('button[role="switch"]')
+    assert.equal(switchOf(trailField).getAttribute('aria-checked'), 'true', 'the trail UI shows by default')
+    assert.equal(switchOf(subField).getAttribute('aria-checked'), 'true', 'the enable gate is on by default')
+
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    click(switchOf(trailField))
+    await settle(50)
+    assert.equal(switchOf(trailField).getAttribute('aria-checked'), 'false', 'the trail switch toggles')
+    assert.ok(switchOf(subField).disabled, 'the sub-switch disables while the trail UI is off')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the review view registration follows the trail switch and the enable gate', async () => {
+  // Three states on one live form: the trail switch hides the view whatever
+  // else says; with the trail shown, the "only while enabled" gate hides it
+  // while the plugin is disabled — and switching that gate off keeps the view
+  // up even then.
+  const form = makeConfigForm({ enabled: true, showReviewTrail: true, reviewTrailOnlyWhenEnabled: true })
+  const mounted = await mount(200, 'plugins.row.config', { view: 'page', form: makePageForm(READY_CONFIG) }, form)
+  try {
+    const hasView = () => mounted.live.some(entry => entry.slot === 'conversation.view')
+    assert.ok(hasView(), 'the view registers by default')
+
+    await form.set('showReviewTrail', false)
+    assert.ok(!hasView(), 'the trail switch hides the view')
+
+    await form.set('showReviewTrail', true)
+    assert.ok(hasView(), 'the trail switch brings the view back')
+
+    await form.set('enabled', false)
+    assert.ok(!hasView(), 'by default the view also hides while the plugin is disabled')
+
+    await form.set('reviewTrailOnlyWhenEnabled', false)
+    assert.ok(hasView(), 'the gate off keeps the view even while the plugin is disabled')
+
+    await form.set('showReviewTrail', false)
+    assert.ok(!hasView(), 'the trail switch still wins over the gate')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the session settings tab carries the stats manager and the head save row', async () => {
+  // The session settings tab is the plugin page's card minus its own chrome:
+  // the same stats manager renders below the editor, and the save/discard row
+  // portals into the head row beside the tabs instead of a footer card.
+  const form = makeConfigForm({ enabled: true })
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form,
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records: [], hasMore: false }),
+    clearRecords: async () => {},
+    stats: {
+      fetchStats: async () => ({ s1: { total: 3, approved: 2, denied: 1, errorDenied: 0 } }),
+      fetchReviewSummary: async () => [{ sessionId: 's1', count: 2, latest: Date.now() }],
+    },
+  })
+  try {
+    // Switch to the settings tab.
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const settingsTab = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '设置')
+    assert.ok(settingsTab, 'the settings sub-tab is rendered')
+    click(settingsTab)
+    await settle(150)
+
+    const html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /审批统计与审核记录/, 'the stats manager renders in the session settings tab')
+    assert.match(html, /s1/, 'the session row is listed')
+    assert.match(html, /<b>3<\/b>/, 'the tally count shows')
+
+    // The save/discard row lives in the head, not a second footer card.
+    const head = globalThis.document.querySelector('.dshst-viewHead')
+    assert.ok(head, 'the head row is rendered')
+    const headText = head.textContent ?? ''
+    assert.match(headText, /保存/, 'save sits in the head row')
+    assert.match(headText, /放弃/, 'discard sits in the head row')
+    const body = globalThis.document.querySelector('.dshst-viewBody')
+    assert.ok(body, 'the body is rendered')
+    assert.equal(head.querySelectorAll('button.dshst-save').length, 1, 'exactly one save button, in the head')
+    assert.equal(head.querySelectorAll('button.dshst-discard').length, 1, 'exactly one discard button, in the head')
+    // The editor's own action row is portaled away: the only dshst-footer in
+    // the view is the head's. The body's remaining discard-classed buttons
+    // belong to the managers: three stats clears (per-row 清理 plus the two
+    // batch buttons) and the criteria card's 撤销编辑 + 恢复默认.
+    assert.equal(globalThis.document.querySelectorAll('.dshst-view .dshst-footer').length, 1, 'the editor action row exists once, portaled into the head')
+    assert.equal(globalThis.document.querySelectorAll('.dshst-view .dshst-footer button.dshst-save').length, 1, 'the portaled row holds the save button')
+    assert.equal(body.querySelectorAll('button.dshst-discard').length, 5, 'the managers keep their own clear/restore buttons in the body')
+
+    // The head save writes through the live config form.
+    const trailSwitch = [...head.querySelectorAll('button[role="switch"]')]
+    assert.equal(trailSwitch.length, 0, 'the head row holds no settings switches')
+    const save = [...head.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(save, 'the head save button is clickable')
+    assert.ok(save.disabled, 'an unedited form keeps save disabled')
+
+    // Dirty the editor through its own switch, then the head save enables.
+    const switchButtons = [...(body ?? globalThis.document).querySelectorAll('button[role="switch"]')]
+    const enableSwitch = switchButtons[0]
+    assert.ok(enableSwitch, 'the editor switches render in the body')
+    click(enableSwitch)
+    await settle(50)
+    const saveDirty = [...head.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(saveDirty && !saveDirty.disabled, 'an edit enables the head save')
+    click(saveDirty)
+    await settle(150)
+    assert.equal(form.getSnapshot().value.enabled, false, 'the head save wrote the edit through the form')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the criteria card stays collapsed until opened, then loads, edits, and saves', async () => {
+  // Collapsed by default: no bridge traffic until the user opens it. Opening
+  // loads the stored criteria; saving posts the edited text; restore is
+  // gated on the customized flag.
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records: [], hasMore: false }),
+    clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
+  })
+  try {
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const settingsTab = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '设置')
+    click(settingsTab)
+    await settle(150)
+
+    const details = [...globalThis.document.querySelectorAll('details')]
+      .find(d => d.querySelector('summary')?.textContent === '审核标准')
+    assert.ok(details, 'the criteria card renders as a collapsible card')
+    assert.equal(details.open, false, 'the card is collapsed by default')
+    const readsBefore = mounted.counter.urls.filter(u => u.endsWith('/criteria-read')).length
+    assert.equal(readsBefore, 0, 'a closed card drives no bridge traffic')
+
+    details.open = true
+    details.dispatchEvent(new globalThis.window.Event('toggle', { bubbles: false }))
+    await settle(150)
+
+    const textarea = details.querySelector('textarea')
+    assert.ok(textarea, 'the criteria text renders once opened')
+    assert.match(textarea.value, /审核标准/, 'the stored criteria load into the textarea')
+    assert.ok(textarea.className.includes('dshst-criteriaText'), 'the textarea carries the grown-editor class')
+
+    // The actions row sits right under the editor with a live status note, so
+    // the save affordance is discoverable without scrolling a fixed box.
+    const noteBefore = details.querySelector('.dshst-note')
+    assert.ok(noteBefore, 'the status note renders next to the buttons')
+    assert.match(noteBefore.textContent ?? '', /与内置审核标准一致/, 'an unmodified pristine file reports as built-in')
+
+    const setNativeValue = (el, value) => {
+      const fiberKey = Object.keys(el).find(key => key.startsWith('__reactFiber$'))
+      const onChange = fiberKey !== undefined ? el[fiberKey]?.memoizedProps?.onChange : undefined
+      assert.ok(onChange, 'the textarea carries a React onChange handler')
+      onChange({ target: { value } })
+    }
+    textarea.value = '# 新标准\n\n仅允许只读命令。'
+    setNativeValue(textarea, textarea.value)
+    await settle(50)
+    const save = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(save && !save.disabled, 'an edit enables the save button')
+    assert.ok(save.title && save.title.length > 0, 'the save button explains itself via its title')
+    const noteDirty = details.querySelector('.dshst-note')
+    assert.match(noteDirty.textContent ?? '', /有未保存的修改/, 'an edit flips the status note')
+
+    // 撤销编辑 reverts the unsaved edits to the stored content; 恢复默认 only
+    // FILLS the editor with the built-in default — nothing hits the write
+    // route until 保存, so no single click can lose a customized file.
+    const undo = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '撤销编辑')
+    const restore = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '恢复默认')
+    assert.ok(undo && !undo.disabled, 'an edit enables the undo button')
+    assert.ok(restore && !restore.disabled, 'an edit enables the fill-default button')
+    click(undo)
+    await settle(50)
+    assert.match(textarea.value, /保持最小权限/, 'undo restores the stored content')
+    const saveAfterUndo = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(saveAfterUndo.disabled, 'after undo the save button sits back down')
+    setNativeValue(textarea, '# 新标准\n\n仅允许只读命令。')
+    await settle(50)
+    click(restore)
+    await settle(50)
+    assert.match(textarea.value, /保持最小权限/, 'fill-default puts the built-in criteria into the editor')
+    assert.ok(mounted.counter.urls.every(u => !u.endsWith('/criteria-reset')), 'no direct-reset route exists anymore')
+    const writesBefore = mounted.counter.urls.filter(u => u.endsWith('/criteria-write')).length
+    assert.equal(writesBefore, 0, 'restoring and undoing never write the file')
+
+    textarea.value = '# 新标准\n\n仅允许只读命令。'
+    setNativeValue(textarea, textarea.value)
+    await settle(50)
+    const saveFresh = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    click(saveFresh)
+    await settle(200)
+    assert.equal(mounted.counter.urls.filter(u => u.endsWith('/criteria-write')).length, writesBefore + 1, 'saving posts to the write route')
+    const writeBody = JSON.parse(mounted.counter.bodies.find(b => b.route === '/criteria-write')?.body ?? '{}')
+    assert.equal(writeBody.content, '# 新标准\n\n仅允许只读命令。', 'the write carries the edited text')
   } finally {
     await mounted.unmount()
   }
@@ -600,7 +842,9 @@ test('the settings editor renders collapsible groups with only the first expande
   const mounted = await mount(300, 'plugins.row.config', { view: 'summary' })
   try {
     await mounted.render({ view: 'page', form: makePageForm(READY_CONFIG) })
-    const groups = [...globalThis.document.querySelectorAll('details.dshst-group')]
+    // Scoped to the editor's groups wrapper: the criteria card below it is
+    // also a dshst-group details element and must not count into these.
+    const groups = [...globalThis.document.querySelectorAll('.dshst-groups > details.dshst-group')]
     assert.equal(groups.length, 5, 'the editor renders five functional groups')
     for (const group of groups) {
       const header = group.querySelector('summary.dshst-groupHeader')
@@ -731,6 +975,7 @@ test('the review view renders the trail, refreshes on a review, and clears it', 
     },
     fetchRecords: async () => { fetches += 1; return { records: [record], hasMore: false } },
     clearRecords: async () => { cleared += 1 },
+    stats: { fetchStats: async () => ({ s1: { total: 1, approved: 1, denied: 0, errorDenied: 0 } }), fetchReviewSummary: async () => [] },
   }
   const mounted = await mount(200, 'conversation.view', boundProps)
   try {
@@ -778,6 +1023,7 @@ test('the review view names the switch when records are not being kept', async (
     },
     fetchRecords: async () => ({ records: [], hasMore: false }),
     clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
   })
   try {
     const html = globalThis.document.getElementById('root').innerHTML
@@ -821,6 +1067,7 @@ test('the review view shows the full date and time to the second', async () => {
       hasMore: false,
     }),
     clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
   })
   try {
     const html = globalThis.document.getElementById('root').innerHTML
@@ -871,6 +1118,7 @@ test('the trail loads the latest page first and pages older records on scroll', 
       return { records: records.slice(0, cut).slice(-20).reverse(), hasMore: false }
     },
     clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
   })
   try {
     assert.equal(globalThis.document.querySelectorAll('.dshst-record').length, 20, 'the first load carries the newest 20')
@@ -880,10 +1128,20 @@ test('the trail loads the latest page first and pages older records on scroll', 
     assert.match(html, />tool-6</, 'the page reaches back to the 20th record')
     assert.doesNotMatch(html, />tool-5</, 'older records wait behind the cursor')
     const styles = [...globalThis.document.querySelectorAll('style')].map(s => s.textContent ?? '').join('')
+    // The composer band is reserved on the SHELL (the official overlay-root
+    // placement, as the reference trajectory/stats views do), not inside the
+    // scroller: the shell must stay height-bounded for the body to scroll.
     assert.match(
       styles,
-      /dshst-viewBody\{[^}]*padding-bottom:calc\(var\(--dsh-composer-height/,
-      'the scroll body reserves the floating composer band',
+      /dshst-view\{[^}]*height:100%[^}]*padding:8px 16px calc\(var\(--dsh-composer-height/,
+      'the overlay shell is height-bounded and reserves the floating composer band',
+    )
+    // Scroller children must not flex-shrink: a shrunken child reports a
+    // small scrollHeight and the overflow never becomes scrollable.
+    assert.match(
+      styles,
+      /dshst-viewBody>\*\{flex:none\}/,
+      'the scroll body lays its children out at natural height',
     )
 
     // Reaching the bottom pages the older records in.

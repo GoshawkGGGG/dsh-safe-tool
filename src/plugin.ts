@@ -42,6 +42,10 @@ export const inject = ['tools', 'llm', 'approval'] as const
 
 const BRIDGE_PREFIX = '/api/dsh-safe-tool-settings'
 
+// Upper bound for a hand-edited criteria file: the text goes verbatim into
+// every review prompt, so one runaway save must not bloat every future review.
+const MAX_CRITERIA_BYTES = 2 * 1024 * 1024
+
 // ─── Configuration ────────────────────────────────────────────
 
 // Every field is declared volatile: the loader commits form edits into the
@@ -67,6 +71,12 @@ export const Config = Schema.object({
   // The pre-0.4 field, kept readable so an existing profile keeps its choice.
   // It only speaks when `deleteReviewRecords` was never set.
   deleteReviewerSessions: Schema.boolean().required(false).volatile(),
+  // Whether the session's review view (trail and settings) is registered at
+  // all. Read by the browser half; the host never branches on it.
+  showReviewTrail: Schema.boolean().required(false).volatile(),
+  // When the view is shown, whether it additionally hides while the plugin is
+  // disabled. Also browser-half only.
+  reviewTrailOnlyWhenEnabled: Schema.boolean().required(false).volatile(),
   // How much of a session's trail is kept, and what goes with the session.
   reviewRecordLimit: Schema.number().default(500).volatile(),
   reviewRecordMaxBytes: Schema.number().default(0).volatile(),
@@ -316,6 +326,49 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
               await clearStats(sessionIds)
             }
             writeJson(res, 200, { ok: true, sessionId: one ?? null, sessionIds: sessionIds ?? null })
+          } catch (error) {
+            writeJson(res, 200, { ok: false, code: 'internal', message: String(error) })
+          }
+        },
+      },
+      {
+        kind: 'exact',
+        path: `${BRIDGE_PREFIX}/criteria-read`,
+        handler: async (req: { method: string }, res: { writeHead: (code: number, headers?: Record<string, string>) => void; end: (body?: string) => void }) => {
+          if (!guard(req, res)) return
+          try {
+            // customized distinguishes a hand-edited file from the pristine
+            // auto-created copy; default feeds the editor's "fill default"
+            // affordance — restoring never writes the file directly.
+            const exists = existsSync(criteriaPath)
+            const content = exists ? readFileSync(criteriaPath, 'utf-8') : DEFAULT_CRITERIA
+            writeJson(res, 200, { ok: true, content, default: DEFAULT_CRITERIA, customized: exists && content !== DEFAULT_CRITERIA })
+          } catch (error) {
+            writeJson(res, 200, { ok: false, code: 'internal', message: String(error) })
+          }
+        },
+      },
+      {
+        kind: 'exact',
+        path: `${BRIDGE_PREFIX}/criteria-write`,
+        handler: async (req: { method: string }, res: { writeHead: (code: number, headers?: Record<string, string>) => void; end: (body?: string) => void }) => {
+          if (!guard(req, res)) return
+          const body = await readJsonBody(req as unknown as { headers: Record<string, string>; on: (event: string, handler: (chunk: Buffer) => void) => void })
+          const content = body !== null && typeof body === 'object' ? (body as { content?: unknown }).content : undefined
+          // The criteria go verbatim into every review prompt: never blank,
+          // and bounded so one runaway save cannot bloat every future review.
+          if (typeof content !== 'string' || content.trim().length === 0) {
+            writeJson(res, 400, { ok: false, code: 'bad-request', message: 'content must be a non-empty string' })
+            return
+          }
+          if (content.length > MAX_CRITERIA_BYTES) {
+            writeJson(res, 400, { ok: false, code: 'bad-request', message: `content must stay under ${MAX_CRITERIA_BYTES} bytes` })
+            return
+          }
+          try {
+            mkdirSync(criteriaDir, { recursive: true })
+            writeFileSync(criteriaPath, content, 'utf-8')
+            writeJson(res, 200, { ok: true })
           } catch (error) {
             writeJson(res, 200, { ok: false, code: 'internal', message: String(error) })
           }

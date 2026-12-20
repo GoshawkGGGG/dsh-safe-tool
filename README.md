@@ -102,6 +102,8 @@ Web UI 里走 **Plugins → Add plugin**，填同样的地址即可。首次安�
 | `tools` | `string[]` | `['bash', 'write']` | 工具名称列表 |
 | `autoAllowPatterns` | `string[]` | `[]` | 匹配工具参数的正则，命中即跳过审核 |
 | `deleteReviewRecords` | `boolean` | `true` | 审核后不留记录；关闭后每次审核都会写入审核轨迹 |
+| `showReviewTrail` | `boolean` | `true` | 显示会话内的「审核」视图（审核轨迹 + 设置）；关闭后会话内不再出现该视图，已存记录不受影响 |
+| `reviewTrailOnlyWhenEnabled` | `boolean` | `true` | 仅当 `showReviewTrail` 开启时有效：开启时插件停用即隐藏该视图；关闭则无论插件是否启用都始终显示 |
 | `reviewRecordLimit` | `number` | `500` | 每会话保留的记录条数上限，超出时丢弃最旧的；`0` = 全部保留 |
 | `reviewRecordMaxBytes` | `number` | `0` | 单会话记录文件的字节上限；`0` = 不限大小 |
 | `reviewRecordRetention` | `'on-session-delete' \| 'keep'` | `'on-session-delete'` | 清除时机：`on-session-delete` 在会话被删除时把该会话的记录与计数一起清除；`keep` 两者都保留到手动清除 |
@@ -278,6 +280,8 @@ view. Changes take effect live (the fields are volatile, so no restart is needed
 | `tools` | `string[]` | `['bash', 'write']` | The tool names the filter mode works on |
 | `autoAllowPatterns` | `string[]` | `[]` | Regexes matched against the arguments; a hit skips the review |
 | `deleteReviewRecords` | `boolean` | `true` | Leave no record behind; switch it off to keep every review in the trail |
+| `showReviewTrail` | `boolean` | `true` | Show the in-session **Review** view (trail + settings); when off the session gains no such view, saved records are unaffected |
+| `reviewTrailOnlyWhenEnabled` | `boolean` | `true` | Only meaningful while `showReviewTrail` is on: when on, the view hides while the plugin is disabled; when off, the view always shows |
 | `reviewRecordLimit` | `number` | `500` | Records kept per session; the oldest are dropped beyond the limit, `0` keeps every record |
 | `reviewRecordMaxBytes` | `number` | `0` | Byte cap of one session's record file; `0` leaves the file unbounded |
 | `reviewRecordRetention` | `'on-session-delete' \| 'keep'` | `'on-session-delete'` | When they are dropped: `on-session-delete` removes that session's records and counters together when the session is deleted; `keep` holds both until they are cleared by hand |

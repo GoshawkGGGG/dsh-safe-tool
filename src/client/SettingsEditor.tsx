@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 
@@ -35,6 +36,8 @@ interface ApprovalConfigView {
   tools: string
   autoAllowPatterns: string
   deleteReviewRecords: boolean
+  showReviewTrail: boolean
+  reviewTrailOnlyWhenEnabled: boolean
   reviewRecordLimit: number
   reviewRecordMaxBytes: number
   reviewRecordMaxBytesUnit: 'KB' | 'MB' | 'GB'
@@ -72,6 +75,8 @@ function decodeConfig(value: Record<string, unknown> | undefined): ApprovalConfi
     tools: joinArray(value?.tools, 'bash, write'),
     autoAllowPatterns: joinArray(value?.autoAllowPatterns, ''),
     deleteReviewRecords: deleting,
+    showReviewTrail: value?.showReviewTrail !== false,
+    reviewTrailOnlyWhenEnabled: value?.reviewTrailOnlyWhenEnabled !== false,
     reviewRecordLimit: typeof value?.reviewRecordLimit === 'number' ? value.reviewRecordLimit : 500,
     reviewRecordMaxBytes: maxBytes,
     reviewRecordMaxBytesUnit: pickSizeUnit(maxBytes),
@@ -97,6 +102,8 @@ function configToOps(c: ApprovalConfigView): SettingsPathOpView[] {
     { op: 'set', path: ['deleteReviewRecords'], value: c.deleteReviewRecords },
     // The pre-0.4 field leaves the document once the current one is written.
     { op: 'unset', path: ['deleteReviewerSessions'] },
+    { op: 'set', path: ['showReviewTrail'], value: c.showReviewTrail },
+    { op: 'set', path: ['reviewTrailOnlyWhenEnabled'], value: c.reviewTrailOnlyWhenEnabled },
     { op: 'set', path: ['reviewRecordLimit'], value: c.reviewRecordLimit },
     { op: 'set', path: ['reviewRecordMaxBytes'], value: c.reviewRecordMaxBytes },
     { op: 'set', path: ['reviewRecordRetention'], value: c.reviewRecordRetention },
@@ -120,6 +127,8 @@ function sameView(a: ApprovalConfigView, b: ApprovalConfigView): boolean {
     && a.tools === b.tools
     && a.autoAllowPatterns === b.autoAllowPatterns
     && a.deleteReviewRecords === b.deleteReviewRecords
+    && a.showReviewTrail === b.showReviewTrail
+    && a.reviewTrailOnlyWhenEnabled === b.reviewTrailOnlyWhenEnabled
     && a.reviewRecordLimit === b.reviewRecordLimit
     && a.reviewRecordMaxBytes === b.reviewRecordMaxBytes
     && a.reviewRecordRetention === b.reviewRecordRetention
@@ -171,6 +180,13 @@ export interface SettingsEditorProps {
   face: SettingsFace
   /** Whether the editor's own save/discard row is shown. */
   showActions?: boolean
+  /**
+   * When provided, the save/discard row renders into this element instead of
+   * the in-flow footer card — the session view portals it into its head row.
+   * `undefined` keeps the footer where it is; `null` means "target not mounted
+   * yet", which renders nothing until the element appears.
+   */
+  actionsPortalTarget?: HTMLElement | null
   /** Report the editor's unsaved state, so an owner can mirror it. */
   onDirtyChange?: (dirty: boolean) => void
 }
@@ -181,7 +197,7 @@ export interface SettingsEditorProps {
  * @param props - the translator and the settings face.
  * @returns the editor, or the host's own message when no config is available.
  */
-export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: SettingsEditorProps): ReactNode {
+export function SettingsEditor({ t, face, showActions = true, actionsPortalTarget, onDirtyChange }: SettingsEditorProps): ReactNode {
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -303,6 +319,38 @@ export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: S
                 ? t('t10')
                 : t('t11')}
             </p>
+          </div>
+
+          <div className={CSS.field}>
+            <label className={CSS.label}>{t('t112')}</label>
+            <div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={c.showReviewTrail}
+                className={`dshst-switch${c.showReviewTrail ? ' dshst-switchOn' : ''}`}
+                disabled={!writable}
+                onClick={() => update('showReviewTrail', !c.showReviewTrail)}
+              ><span className="dshst-switchKnob" /></button>
+              <span className="dshst-switchLabel">{c.showReviewTrail ? t('t6') : t('t7')}</span>
+            </div>
+            <p className={CSS.hint}>{t('t113')}</p>
+          </div>
+
+          <div className={`${CSS.field} dshst-fieldSub`}>
+            <label className={CSS.label}>{t('t114')}</label>
+            <div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={c.reviewTrailOnlyWhenEnabled}
+                className={`dshst-switch${c.reviewTrailOnlyWhenEnabled ? ' dshst-switchOn' : ''}`}
+                disabled={!writable || !c.showReviewTrail}
+                onClick={() => update('reviewTrailOnlyWhenEnabled', !c.reviewTrailOnlyWhenEnabled)}
+              ><span className="dshst-switchKnob" /></button>
+              <span className="dshst-switchLabel">{c.reviewTrailOnlyWhenEnabled ? t('t6') : t('t7')}</span>
+            </div>
+            <p className={CSS.hint}>{t('t115')}</p>
           </div>
 
           <div className={CSS.field}>
@@ -546,29 +594,52 @@ export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: S
       </details>
 
       {showActions ? (
-        <div className="dshst-card">
-          <div className={CSS.body}>
-            <div className={CSS.footer}>
-              {failed ? <span className={CSS.failed}>{t('t45')}</span> : null}
-              <div className={CSS.footerRight}>
-                <button
-                  type="button"
-                  className={CSS.discard}
-                  disabled={!dirty || saving || !writable}
-                  onClick={discard}
-                >{t('t46')}</button>
-                <button
-                  type="button"
-                  className={CSS.save}
-                  disabled={!dirty || saving || !writable}
-                  onClick={() => void save()}
-                >
-                  {saving ? t('t16') : t('t17')}
-                </button>
+        actionsPortalTarget === undefined ? (
+          <div className="dshst-card">
+            <div className={CSS.body}>
+              <div className={CSS.footer}>
+                {failed ? <span className={CSS.failed}>{t('t45')}</span> : null}
+                <div className={CSS.footerRight}>
+                  <button
+                    type="button"
+                    className={CSS.discard}
+                    disabled={!dirty || saving || !writable}
+                    onClick={discard}
+                  >{t('t46')}</button>
+                  <button
+                    type="button"
+                    className={CSS.save}
+                    disabled={!dirty || saving || !writable}
+                    onClick={() => void save()}
+                  >
+                    {saving ? t('t16') : t('t17')}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        ) : actionsPortalTarget === null ? null : createPortal(
+          <div className={CSS.footer}>
+            {failed ? <span className={CSS.failed}>{t('t45')}</span> : null}
+            <div className={CSS.footerRight}>
+              <button
+                type="button"
+                className={CSS.discard}
+                disabled={!dirty || saving || !writable}
+                onClick={discard}
+              >{t('t46')}</button>
+              <button
+                type="button"
+                className={CSS.save}
+                disabled={!dirty || saving || !writable}
+                onClick={() => void save()}
+              >
+                {saving ? t('t16') : t('t17')}
+              </button>
+            </div>
+          </div>,
+          actionsPortalTarget,
+        )
       ) : null}
     </div>
   )

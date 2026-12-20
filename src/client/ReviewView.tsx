@@ -15,6 +15,8 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SnapshotStore } from './store.ts'
 import type { ReviewRecord } from '../types.ts'
 import { SettingsEditor } from './SettingsEditor.tsx'
+import { StatsManager, type StatsManagerInjected } from './StatsManager.tsx'
+import { CriteriaCard } from './CriteriaCard.tsx'
 
 /** Registration-side injected face of the review view. */
 export interface ReviewViewInjected {
@@ -33,6 +35,8 @@ export interface ReviewViewInjected {
   clearRecords: (sessionId: string) => Promise<void>
   /** The row's live config form; the settings tab edits through it. */
   form: ConfigForm<Record<string, unknown>>
+  /** The tally/record bridge faces for the stats manager in the settings tab. */
+  stats: StatsManagerInjected
 }
 
 /** Full component props assembled by the Conversation View slot renderer. */
@@ -82,13 +86,14 @@ function formatDateTime(time: number): string {
  * @returns the view with its two tabs.
  */
 export function ReviewView({
-  t, sessionId, useReviewRevision, fetchRecords, clearRecords, form,
+  t, sessionId, useReviewRevision, fetchRecords, clearRecords, form, stats,
 }: ReviewViewProps): ReactNode {
   const [tab, setTab] = useState<ReviewTab>('trail')
   const revision = useReviewRevision(value => value)
   const [trail, setTrail] = useState<TrailState>({
     loading: true, loadingOlder: false, records: [], hasMore: false, failed: false,
   })
+  const [headActions, setHeadActions] = useState<HTMLElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const [clearing, setClearing] = useState(false)
 
@@ -232,7 +237,9 @@ export function ReviewView({
             disabled={clearing || trail.records.length === 0}
             onClick={() => void clear()}
           >{t('t75')}</button>
-        ) : null}
+        ) : (
+          <span ref={setHeadActions} className="dshst-headActions" />
+        )}
       </div>
 
       <div ref={bodyRef} className="dshst-viewBody" onScroll={onBodyScroll}>
@@ -274,10 +281,15 @@ export function ReviewView({
             </div>
           )
         ) : (
-          <SettingsEditor
-            t={t}
-            face={{ snapshot: formSnapshot, mutate: ops => form.mutate(ops) }}
-          />
+          <>
+            <SettingsEditor
+              t={t}
+              face={{ snapshot: formSnapshot, mutate: ops => form.mutate(ops) }}
+              actionsPortalTarget={headActions}
+            />
+            <CriteriaCard t={t} />
+            <StatsManager t={t} face={stats} />
+          </>
         )}
       </div>
     </div>
