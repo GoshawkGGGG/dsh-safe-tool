@@ -79,10 +79,16 @@ jobs:
 
       - name: Pack and checksums
         if: steps.gate.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p dist
           pnpm pack --pack-destination dist
-          (cd dist && sha256sum *.tgz > checksums.txt)
+          # A version-less alias of the same bytes: the README installs from
+          # `releases/latest/download/dsh-safe-tool.tgz`, which must keep
+          # resolving when the next release renames the versioned asset.
+          cp "dist/dsh-safe-tool-$VERSION.tgz" "dist/dsh-safe-tool.tgz"
+          (cd dist && sha256sum dsh-safe-tool.tgz > checksums.txt)
 
       - name: Compose release notes
         if: steps.gate.outputs.exists == 'false'

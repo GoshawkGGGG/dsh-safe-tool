@@ -75,16 +75,33 @@ async function fetchStats(): Promise<Record<string, ApprovalStats>> {
   return result.sessions ?? {}
 }
 
-/** Fetch one session's review records from the plugin bridge. */
-async function fetchRecords(sessionId: string): Promise<ReviewRecord[]> {
+/** One page of a session's trail as the bridge answers it, newest first. */
+interface RecordPage {
+  /** The page's records, newest first. */
+  records: ReviewRecord[]
+  /** Whether records older than this page are still stored. */
+  hasMore: boolean
+}
+
+/**
+ * Fetch one page of a session's review records from the plugin bridge.
+ *
+ * The page is the defensive bound on both ends — the trail file itself may be
+ * unbounded, so the older records wait behind the cursor (`beforeId`) until
+ * the view scrolls them in.
+ */
+async function fetchRecords(
+  sessionId: string,
+  page?: { limit?: number; beforeId?: string },
+): Promise<RecordPage> {
   const response = await fetch(`${BRIDGE_PREFIX}/reviews-list`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId }),
+    body: JSON.stringify({ sessionId, limit: page?.limit, beforeId: page?.beforeId }),
   })
   const result = await response.json()
-  if (!result.ok || !Array.isArray(result.records)) return []
-  return result.records as ReviewRecord[]
+  if (!result.ok || !Array.isArray(result.records)) return { records: [], hasMore: false }
+  return { records: result.records as ReviewRecord[], hasMore: result.hasMore === true }
 }
 
 /** Fetch the stored review records, summarised per session. */
@@ -152,6 +169,9 @@ const css = [
   '.dshst-select{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
   '.dshst-input{border:1px solid var(--dsw-alias-border-l2);font:inherit;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border-radius:6px;padding:6px 8px;font-size:13px;transition:border-color .13s,box-shadow .13s;width:100%}',
   '.dshst-input:disabled,.dshst-select:disabled{opacity:.6;cursor:default}',
+  '.dshst-sizeRow{display:flex;align-items:center;gap:8px}',
+  '.dshst-sizeRow .dshst-input{flex:1;min-width:0}',
+  '.dshst-sizeRow .dshst-select{width:auto;flex:none}',
   '.dshst-input:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}',
   '.dshst-hint{color:var(--dsw-alias-label-secondary);margin:0;font-size:12px}',
   '.dshst-btn{font:inherit;cursor:pointer;border-radius:6px;padding:5px 12px;font-size:13px;transition:background-color .13s,border-color .13s,color .13s}',
@@ -163,14 +183,14 @@ const css = [
   '.dshst-discard:disabled{opacity:.5;cursor:default}',
   '.dshst-pending{color:var(--dsw-alias-state-warn-primary);white-space:nowrap;flex:none;font-size:12px;margin-left:6px}',
   '.dshst-summary{color:var(--dsw-alias-label-tertiary);font-size:13px}',
-  '.dshst-view{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}',
+  '.dshst-view{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden;padding:8px 16px 0;box-sizing:border-box}',
   '.dshst-viewHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 2px}',
   '.dshst-subtabs{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--dsw-alias-bg-layer-1)}',
   '.dshst-subtab{font:inherit;font-size:13px;cursor:pointer;padding:4px 12px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);transition:background-color .13s,color .13s}',
   '.dshst-subtab:hover{background:var(--dsw-alias-interactive-bg-hover)}',
   '.dshst-subtab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}',
   '.dshst-subtabOn{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);font-weight:600}',
-  '.dshst-viewBody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px}',
+  '.dshst-viewBody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;scrollbar-gutter:stable;padding-bottom:calc(var(--dsh-composer-height, 152px) + 16px)}',
   '.dshst-empty{margin:0;padding:28px 16px;text-align:center;font-size:13px;color:var(--dsw-alias-label-tertiary)}',
   '.dshst-emptyBox{margin:0;padding:32px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}',
   '.dshst-emptyTitle{margin:0;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',

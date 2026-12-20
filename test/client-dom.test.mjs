@@ -417,6 +417,72 @@ test('the timeout fields are edited in seconds and stored in milliseconds', asyn
   }
 })
 
+test('the record size limit is edited in a picked unit and stored in bytes', async () => {
+  // The size cap is chosen in KB/MB/GB (1 MB = 1024 KB); the profile keeps
+  // its byte scale, so stored values stay valid either way.
+  let savedOps
+  const pageForm = {
+    state: { status: 'ready', value: { ...READY_CONFIG, reviewRecordMaxBytes: 52428800 }, base: undefined, user: undefined, revision: 8, writable: true },
+    mutate: async (ops) => { savedOps = ops; return true },
+  }
+  const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: pageForm })
+  try {
+    const inputs = [...globalThis.document.querySelectorAll('input[type="number"]')]
+    const sizeInput = inputs.find(el => el.value === '50')
+    assert.ok(sizeInput, '52428800 bytes render as 50 in the auto-picked unit')
+    const sizeRow = sizeInput.closest('.dshst-sizeRow')
+    assert.ok(sizeRow, 'the size field groups the number with its unit')
+    const unitSelect = sizeRow.querySelector('select')
+    assert.ok(unitSelect, 'the unit dropdown renders beside the number')
+    assert.equal(unitSelect.value, 'MB', 'a whole-MB value reads as MB')
+
+    const setNativeValue = (el, value) => {
+      // `__reactProps$` is refreshed by React on every commit, so the handler
+      // read here is the current render's; the `__reactFiber$` mirror can
+      // trail behind after React swaps its current/alternate pair.
+      const propsKey = Object.keys(el).find(key => key.startsWith('__reactProps$'))
+      const onChange = propsKey !== undefined ? el[propsKey]?.onChange : undefined
+      assert.ok(onChange, 'the control carries a React onChange handler')
+      onChange({ target: { value } })
+    }
+    setNativeValue(unitSelect, 'GB')
+    await settle(50)
+    assert.equal(sizeInput.value, '0.048828125', 'switching to GB converts the stored bytes')
+    const saveBefore = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(saveBefore, 'save button rendered')
+    assert.ok(saveBefore.disabled, 'picking a unit alone stores nothing new, so save stays disabled')
+
+    setNativeValue(sizeInput, '2')
+    await settle(50)
+
+    const click = (el) => el.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    const save = [...globalThis.document.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存')
+    assert.ok(save, 'save button still rendered')
+    assert.ok(!save.disabled, 'editing the number marks the form dirty')
+    click(save)
+    await settle(300)
+
+    const op = savedOps?.find(op => op.path?.[0] === 'reviewRecordMaxBytes')
+    assert.ok(op, 'the save writes the size field')
+    assert.equal(op.value, 2147483648, '2 GB are stored as 2147483648 bytes')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the size unit dropdown defaults to MB', async () => {
+  const mounted = await mount(300, 'plugins.row.config', { view: 'page', form: makePageForm(READY_CONFIG) })
+  try {
+    const sizeInput = [...globalThis.document.querySelectorAll('input[type="number"]')].find(el => el.value === '0')
+    assert.ok(sizeInput, 'the unset byte cap renders as 0')
+    const unitSelect = sizeInput.closest('.dshst-sizeRow')?.querySelector('select')
+    assert.ok(unitSelect, 'the unit dropdown is rendered')
+    assert.equal(unitSelect.value, 'MB', 'the dropdown defaults to MB when nothing is stored')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
 test('a tally write refreshes once, a foreign settings write does not, and idle costs nothing', async () => {
   // 0.1.x refreshed on the platform's forwarded `settings/document-updated`
   // filtered by namespace. The plugin's tallies now live in its own entry
@@ -663,7 +729,7 @@ test('the review view renders the trail, refreshes on a review, and clears it', 
       )
       return selector(snapshot)
     },
-    fetchRecords: async () => { fetches += 1; return [record] },
+    fetchRecords: async () => { fetches += 1; return { records: [record], hasMore: false } },
     clearRecords: async () => { cleared += 1 },
   }
   const mounted = await mount(200, 'conversation.view', boundProps)
@@ -710,7 +776,7 @@ test('the review view names the switch when records are not being kept', async (
       )
       return selector(snapshot)
     },
-    fetchRecords: async () => [],
+    fetchRecords: async () => ({ records: [], hasMore: false }),
     clearRecords: async () => {},
   })
   try {
@@ -739,23 +805,103 @@ test('the review view shows the full date and time to the second', async () => {
       )
       return selector(snapshot)
     },
-    fetchRecords: async () => [{
-      id: 'r-1',
-      time: base,
-      sessionId: 'sess-1',
-      tool: 'bash',
-      arguments: '{}',
-      approve: true,
-      fallback: false,
-      reason: '安全',
-      source: 'ai',
-      durationMs: 12,
-    }],
+    fetchRecords: async () => ({
+      records: [{
+        id: 'r-1',
+        time: base,
+        sessionId: 'sess-1',
+        tool: 'bash',
+        arguments: '{}',
+        approve: true,
+        fallback: false,
+        reason: '安全',
+        source: 'ai',
+        durationMs: 12,
+      }],
+      hasMore: false,
+    }),
     clearRecords: async () => {},
   })
   try {
     const html = globalThis.document.getElementById('root').innerHTML
     assert.match(html, /2026-12-19 08:09:05/, 'the timestamp carries the date and seconds')
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('the trail loads the latest page first and pages older records on scroll', async () => {
+  // The 20-per-page load is the defensive bound on both ends: the trail file
+  // itself may be unbounded, so neither the browser nor the host ever carries
+  // it whole. The trail is newest first, so reaching the scroll body's bottom
+  // pages the older records in, and paging stops when nothing older is
+  // stored; the scroll container reserves the floating composer's live band
+  // (the official view contract publishes --dsh-composer-height).
+  const revisionStore = nodeRequire('@deepseek-ai/dsh-client-store').createSnapshotStore(0)
+  const records = Array.from({ length: 25 }, (_, index) => ({
+    id: `r-${index + 1}`,
+    time: Date.now() + index,
+    sessionId: 'sess-1',
+    tool: `tool-${index + 1}`,
+    arguments: '{}',
+    approve: true,
+    fallback: false,
+    reason: `原因 ${index + 1}`,
+    source: 'ai',
+    durationMs: 12,
+  }))
+  let pageCalls = 0
+  const mounted = await mount(200, 'conversation.view', {
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: (selector) => {
+      const snapshot = React.useSyncExternalStore(
+        (cb) => revisionStore.subscribe(cb),
+        () => revisionStore.getSnapshot(),
+      )
+      return selector(snapshot)
+    },
+    fetchRecords: async (_sessionId, page) => {
+      pageCalls += 1
+      // The bridge answers newest first: the first page carries the newest 20
+      // in reverse-chronological order, the cursor pages further back.
+      if (page?.beforeId === undefined) return { records: records.slice(5).reverse(), hasMore: true }
+      const cut = records.findIndex(record => record.id === page.beforeId)
+      return { records: records.slice(0, cut).slice(-20).reverse(), hasMore: false }
+    },
+    clearRecords: async () => {},
+  })
+  try {
+    assert.equal(globalThis.document.querySelectorAll('.dshst-record').length, 20, 'the first load carries the newest 20')
+    let html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /20 审核记录/, 'the head summary reports the loaded page size')
+    assert.match(html, />tool-25</, 'the newest record leads the trail')
+    assert.match(html, />tool-6</, 'the page reaches back to the 20th record')
+    assert.doesNotMatch(html, />tool-5</, 'older records wait behind the cursor')
+    const styles = [...globalThis.document.querySelectorAll('style')].map(s => s.textContent ?? '').join('')
+    assert.match(
+      styles,
+      /dshst-viewBody\{[^}]*padding-bottom:calc\(var\(--dsh-composer-height/,
+      'the scroll body reserves the floating composer band',
+    )
+
+    // Reaching the bottom pages the older records in.
+    const body = globalThis.document.querySelector('.dshst-viewBody')
+    assert.ok(body, 'the scroll body is rendered')
+    const dispatchScroll = () => body.dispatchEvent(new globalThis.window.Event('scroll'))
+    dispatchScroll()
+    await settle(150)
+    assert.equal(globalThis.document.querySelectorAll('.dshst-record').length, 25, 'scrolling loads the stored older records')
+    html = globalThis.document.getElementById('root').innerHTML
+    assert.match(html, /25 审核记录/, 'the summary grows with the loaded window')
+    assert.match(html, />tool-1</, 'the oldest record joins the trail')
+
+    // Nothing older is stored: further scrolling costs nothing.
+    const callsAfterPage = pageCalls
+    dispatchScroll()
+    await settle(150)
+    assert.equal(pageCalls, callsAfterPage, 'paging stops when no older record is stored')
   } finally {
     await mounted.unmount()
   }

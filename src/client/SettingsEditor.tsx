@@ -37,6 +37,7 @@ interface ApprovalConfigView {
   deleteReviewRecords: boolean
   reviewRecordLimit: number
   reviewRecordMaxBytes: number
+  reviewRecordMaxBytesUnit: 'KB' | 'MB' | 'GB'
   reviewRecordRetention: 'on-session-delete' | 'keep'
   contextTurns: number
   includeModelOutput: boolean
@@ -59,6 +60,7 @@ function decodeConfig(value: Record<string, unknown> | undefined): ApprovalConfi
     : typeof legacy === 'boolean'
       ? legacy
       : true
+  const maxBytes = typeof value?.reviewRecordMaxBytes === 'number' ? value.reviewRecordMaxBytes : 0
   return {
     enabled: value?.enabled !== false,
     provider: typeof value?.provider === 'string' ? value.provider : '',
@@ -71,7 +73,8 @@ function decodeConfig(value: Record<string, unknown> | undefined): ApprovalConfi
     autoAllowPatterns: joinArray(value?.autoAllowPatterns, ''),
     deleteReviewRecords: deleting,
     reviewRecordLimit: typeof value?.reviewRecordLimit === 'number' ? value.reviewRecordLimit : 500,
-    reviewRecordMaxBytes: typeof value?.reviewRecordMaxBytes === 'number' ? value.reviewRecordMaxBytes : 0,
+    reviewRecordMaxBytes: maxBytes,
+    reviewRecordMaxBytesUnit: pickSizeUnit(maxBytes),
     reviewRecordRetention: value?.reviewRecordRetention === 'keep' ? 'keep' : 'on-session-delete',
     contextTurns: typeof value?.contextTurns === 'number' ? value.contextTurns : 3,
     includeModelOutput: value?.includeModelOutput === true,
@@ -103,7 +106,9 @@ function configToOps(c: ApprovalConfigView): SettingsPathOpView[] {
   ]
 }
 
-/** Whether two decoded views carry the same editable values. */
+/** Whether two decoded views carry the same editable values. The unit lens is
+    deliberately left out: it is not stored config, so comparing only stored
+    fields lets a manual unit pick survive Host re-dispatches. */
 function sameView(a: ApprovalConfigView, b: ApprovalConfigView): boolean {
   return a.enabled === b.enabled
     && a.provider === b.provider
@@ -121,6 +126,21 @@ function sameView(a: ApprovalConfigView, b: ApprovalConfigView): boolean {
     && a.contextTurns === b.contextTurns
     && a.includeModelOutput === b.includeModelOutput
     && a.includeSystemContext === b.includeSystemContext
+}
+
+/** The units the record size limit is edited in; the profile stores bytes. */
+const SIZE_UNITS = [
+  { id: 'KB', factor: 1024 },
+  { id: 'MB', factor: 1024 * 1024 },
+  { id: 'GB', factor: 1024 * 1024 * 1024 },
+] as const
+
+/** Pick the unit a stored byte count reads most naturally in (MB when unset). */
+function pickSizeUnit(bytes: number): 'KB' | 'MB' | 'GB' {
+  if (bytes > 0 && bytes % SIZE_UNITS[2].factor === 0) return 'GB'
+  if (bytes > 0 && bytes % SIZE_UNITS[1].factor === 0) return 'MB'
+  if (bytes > 0) return 'KB'
+  return 'MB'
 }
 
 /** The class names the editor shares with the plugin's card stylesheet. */
@@ -191,6 +211,11 @@ export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: S
     setFailed(false)
   }, [])
 
+  /** Write a UI-only draft field (the unit lens) without flagging stored edits. */
+  const updateUi = useCallback((key: keyof ApprovalConfigView, value: unknown) => {
+    setDraft(d => (d ? { ...d, [key]: value } : d))
+  }, [])
+
   const save = useCallback(async () => {
     if (!draft || !dirty) return
     setSaving(true)
@@ -225,6 +250,7 @@ export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: S
 
   const c = draft
   const writable = snapshot.writable
+  const sizeFactor = (SIZE_UNITS.find(u => u.id === c.reviewRecordMaxBytesUnit) ?? SIZE_UNITS[1]).factor
 
   return (
     <div className={CSS.groups}>
@@ -293,13 +319,33 @@ export function SettingsEditor({ t, face, showActions = true, onDirtyChange }: S
 
           <div className={CSS.field}>
             <label className={CSS.label}>{t('t100')}</label>
-            <input
-              type="number"
-              className={CSS.input}
-              value={c.reviewRecordMaxBytes}
-              disabled={!writable}
-              onChange={(e) => update('reviewRecordMaxBytes', Number(e.target.value))}
-            />
+            {/* The profile stores bytes (`reviewRecordMaxBytes`); the editor
+                edits the number in a picked unit (1 MB = 1024 KB), the scale
+                such a limit is chosen in. The stored scale keeps profiles
+                carrying raw bytes working. The unit itself is a draft lens:
+                picking one stores nothing, so it must not dirty the form. */}
+            <div className="dshst-sizeRow">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                className={CSS.input}
+                value={c.reviewRecordMaxBytes / sizeFactor}
+                disabled={!writable}
+                onChange={(e) => {
+                  const size = Number(e.target.value)
+                  if (Number.isFinite(size) && size >= 0) update('reviewRecordMaxBytes', Math.round(size * sizeFactor))
+                }}
+              />
+              <select
+                className={CSS.select}
+                value={c.reviewRecordMaxBytesUnit}
+                disabled={!writable}
+                onChange={(e) => updateUi('reviewRecordMaxBytesUnit', e.target.value)}
+              >
+                {SIZE_UNITS.map(u => <option key={u.id} value={u.id}>{u.id}</option>)}
+              </select>
+            </div>
             <p className={CSS.hint}>{t('t101')}</p>
           </div>
 

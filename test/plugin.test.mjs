@@ -813,6 +813,37 @@ test('the reviews-list route refuses a body without a session id', async (t) => 
   assert.equal(answer.code, 400)
 })
 
+test('the reviews-list route pages a session trail instead of shipping it whole', async (t) => {
+  // The page size is the defensive bound on both ends: the trail file itself
+  // may be unbounded, so the bridge answers one newest-first page per call
+  // and the older records wait behind the cursor the client passes back.
+  const home = mkdtempSync(join(tmpdir(), 'dshst-'))
+  const { ctx } = await bootstrap(t, { home, config: { deleteReviewRecords: false, reviewRecordLimit: 0 } })
+  const agent = fakeAgent('sess-1', '/workspaces/demo')
+  for (let index = 0; index < 25; index += 1) {
+    await preExecute(ctx, makeExec(agent, 'bash', { command: `cmd-${index + 1}` }))
+  }
+
+  const first = await ctx.web.post('/api/dsh-safe-tool-settings/reviews-list', { sessionId: 'sess-1', limit: 20 })
+  assert.equal(first.json.ok, true)
+  assert.equal(first.json.records.length, 20, 'the page carries the newest 20')
+  assert.equal(JSON.parse(first.json.records[0].arguments).command, 'cmd-25', 'the page is newest first')
+  assert.equal(first.json.hasMore, true, 'older records are still stored')
+
+  const second = await ctx.web.post('/api/dsh-safe-tool-settings/reviews-list', {
+    sessionId: 'sess-1',
+    limit: 20,
+    beforeId: first.json.records[19].id,
+  })
+  assert.equal(second.json.ok, true)
+  assert.equal(second.json.records.length, 5, 'the next page carries the remaining older records')
+  assert.equal(JSON.parse(second.json.records[0].arguments).command, 'cmd-5', 'still newest first')
+  assert.equal(second.json.hasMore, false, 'nothing older is stored')
+
+  const again = await ctx.web.post('/api/dsh-safe-tool-settings/reviews-list', { sessionId: 'sess-1', limit: 20 })
+  assert.equal(again.json.records.length, 20, 'a cursorless read answers the newest page again')
+})
+
 test('the reviews-summary route counts the stored records per session', async (t) => {
   // The plugin page's clearing UI lists the counters and the records of every
   // session together, so it needs both numbers for the same session.

@@ -30,7 +30,7 @@ import { needsReview, isAutoAllowed, hashArgs } from './filter.ts'
 import { startReviewer } from './reviewer.ts'
 import { ApprovalCache } from './cache.ts'
 import { bindStatsSettings, clearStats, recordStats, deleteStats, readAllStats, sessionsSchema, type StatsSettings } from './stats.ts'
-import { appendRecord, clearRecords, clipArguments, listRecords, pluginDataDir, summarizeRecords } from './records.ts'
+import { appendRecord, clearRecords, clipArguments, listRecordPage, pluginDataDir, summarizeRecords } from './records.ts'
 import { listGitVersions } from './git-versions.ts'
 import type { ApprovalConfig, ReviewDecision, ReviewRecord } from './types.ts'
 
@@ -259,7 +259,15 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
             return
           }
           try {
-            writeJson(res, 200, { ok: true, sessionId, records: listRecords(sessionId) })
+            // One bounded page per call, newest first: the trail file itself
+            // may be unbounded, so the older records wait behind the cursor
+            // (`beforeId`) the client passes back.
+            const rawLimit = body !== null && typeof body === 'object' ? (body as { limit?: unknown }).limit : undefined
+            const rawBefore = body !== null && typeof body === 'object' ? (body as { beforeId?: unknown }).beforeId : undefined
+            const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20
+            const beforeId = typeof rawBefore === 'string' && rawBefore.length > 0 ? rawBefore : undefined
+            const page = listRecordPage(sessionId, limit, beforeId)
+            writeJson(res, 200, { ok: true, sessionId, records: page.records, hasMore: page.hasMore })
           } catch (error) {
             writeJson(res, 200, { ok: false, code: 'internal', message: String(error) })
           }

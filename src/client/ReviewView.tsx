@@ -9,7 +9,7 @@
  * @module dsh-safe-tool/client/ReviewView
  */
 
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SnapshotStore } from './store.ts'
@@ -25,7 +25,10 @@ export interface ReviewViewInjected {
     reviewRevision: SnapshotStore<number>
   }
   /** Read one session's review records. */
-  fetchRecords: (sessionId: string) => Promise<ReviewRecord[]>
+  fetchRecords: (
+    sessionId: string,
+    page?: { limit?: number; beforeId?: string },
+  ) => Promise<{ records: ReviewRecord[]; hasMore: boolean }>
   /** Drop one session's review records (and its tally). */
   clearRecords: (sessionId: string) => Promise<void>
   /** The row's live config form; the settings tab edits through it. */
@@ -40,12 +43,24 @@ export type ReviewViewProps =
 /** The view's own tabs. */
 type ReviewTab = 'trail' | 'settings'
 
-/** The trail's loading state. */
+/** The trail's load state: one bounded page at a time, the way the official
+    trajectory ledger pages its history — a long session never ships its whole
+    file to the browser at once. */
 interface TrailState {
   loading: boolean
+  loadingOlder: boolean
+  /** The loaded records, newest first. */
   records: ReviewRecord[]
+  /** Whether records older than the loaded ones are still stored. */
+  hasMore: boolean
   failed: boolean
 }
+
+/** How many records one trail load carries. */
+const TRAIL_PAGE_SIZE = 20
+
+/** How close to the scroll body's bottom the next, older page loads. */
+const TRAIL_LOAD_THRESHOLD_PX = 64
 
 /** Format one record's time as `YYYY-MM-DD HH:mm:ss` in the browser's zone. */
 function formatDateTime(time: number): string {
@@ -71,28 +86,78 @@ export function ReviewView({
 }: ReviewViewProps): ReactNode {
   const [tab, setTab] = useState<ReviewTab>('trail')
   const revision = useReviewRevision(value => value)
-  const [trail, setTrail] = useState<TrailState>({ loading: true, records: [], failed: false })
+  const [trail, setTrail] = useState<TrailState>({
+    loading: true, loadingOlder: false, records: [], hasMore: false, failed: false,
+  })
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   const [clearing, setClearing] = useState(false)
 
   const load = useCallback(async () => {
     if (sessionId === undefined) {
-      setTrail({ loading: false, records: [], failed: false })
+      setTrail({ loading: false, loadingOlder: false, records: [], hasMore: false, failed: false })
       return
     }
-    setTrail(previous => ({ ...previous, loading: true }))
+    setTrail(previous => ({ ...previous, loading: true, loadingOlder: false }))
     try {
-      const records = await fetchRecords(String(sessionId))
-      setTrail({ loading: false, records, failed: false })
+      const page = await fetchRecords(String(sessionId), { limit: TRAIL_PAGE_SIZE })
+      setTrail({ loading: false, loadingOlder: false, records: page.records, hasMore: page.hasMore, failed: false })
     } catch {
-      setTrail({ loading: false, records: [], failed: true })
+      setTrail(previous => ({ ...previous, loading: false, loadingOlder: false, records: [], hasMore: false, failed: true }))
     }
   }, [fetchRecords, sessionId])
 
+  const loadOlder = useCallback(async () => {
+    if (sessionId === undefined || trail.loading || trail.loadingOlder || !trail.hasMore) return
+    const oldest = trail.records[trail.records.length - 1]
+    if (oldest === undefined) return
+    setTrail(previous => ({ ...previous, loadingOlder: true }))
+    try {
+      // The cursor is the oldest loaded record: the page continues the list
+      // with everything stored older than it, still newest first, so the
+      // appended records extend the scroll without moving the viewport.
+      const page = await fetchRecords(String(sessionId), { limit: TRAIL_PAGE_SIZE, beforeId: oldest.id })
+      setTrail(previous => ({
+        ...previous,
+        loadingOlder: false,
+        records: [...previous.records, ...page.records],
+        hasMore: page.hasMore,
+      }))
+    } catch {
+      // Paging is best-effort: the loaded window stays and the next scroll
+      // can try again.
+      setTrail(previous => ({ ...previous, loadingOlder: false }))
+    }
+  }, [fetchRecords, sessionId, trail])
+
   // The host raises a document update for this entry after every settled
-  // review, so the counter is the live trigger for this session's trail.
+  // review, so the counter is the live trigger for this session's trail. The
+  // refresh merges the newest page's unseen records into the front and never
+  // resets the loaded history, so paging deeper never loses the user's place.
+  const refresh = useCallback(async () => {
+    if (sessionId === undefined) {
+      setTrail({ loading: false, loadingOlder: false, records: [], hasMore: false, failed: false })
+      return
+    }
+    try {
+      const page = await fetchRecords(String(sessionId), { limit: TRAIL_PAGE_SIZE })
+      setTrail(previous => {
+        if (previous.records.length === 0) {
+          return { loading: false, loadingOlder: false, records: page.records, hasMore: page.hasMore, failed: false }
+        }
+        const known = new Set(previous.records.map(record => record.id))
+        const fresh = page.records.filter(record => !known.has(record.id))
+        return { ...previous, loading: false, failed: false, records: [...fresh, ...previous.records] }
+      })
+    } catch {
+      // A failed refresh keeps what the trail already holds; only a first
+      // load that fails names the failure.
+      setTrail(previous => ({ ...previous, loading: false, failed: previous.records.length === 0 }))
+    }
+  }, [fetchRecords, sessionId])
+
   useEffect(() => {
-    void load()
-  }, [load, revision])
+    void refresh()
+  }, [refresh, revision])
 
   const clear = useCallback(async () => {
     if (sessionId === undefined || clearing) return
@@ -122,6 +187,17 @@ export function ReviewView({
       ?? (formSnapshot.value as { deleteReviewerSessions?: unknown }).deleteReviewerSessions
       ?? true) === false
     : true
+
+  // The trail is newest first, so the stored-but-unloaded records sit past the
+  // scroll body's bottom edge; nearing it loads the next page. The guards keep
+  // one page in flight and stop when nothing older is stored.
+  const onBodyScroll = useCallback(() => {
+    if (tab !== 'trail') return
+    const el = bodyRef.current
+    if (el === null) return
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - TRAIL_LOAD_THRESHOLD_PX) return
+    void loadOlder()
+  }, [loadOlder, tab])
 
   return (
     <div className="dshst-view" data-conversation-composer-overlay="">
@@ -159,7 +235,7 @@ export function ReviewView({
         ) : null}
       </div>
 
-      <div className="dshst-viewBody">
+      <div ref={bodyRef} className="dshst-viewBody" onScroll={onBodyScroll}>
         {tab === 'trail' ? (
           trail.loading && trail.records.length === 0 ? (
             <p className="dshst-empty">{t('t40')}</p>
