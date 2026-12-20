@@ -78,7 +78,9 @@ export function CriteriaCard({ t }: { t: (key: string) => string }): ReactNode {
       if (!data.ok) throw new Error('save rejected')
       // Re-read: the file content is authoritative (and the customized flag
       // may have flipped back when the text matches the built-in default).
+      // load() manages only its own loading flag — the saving flag ends here.
       await load()
+      setState(s => ({ ...s, saving: false }))
     } catch {
       setState(s => ({ ...s, saving: false, failed: true }))
     }

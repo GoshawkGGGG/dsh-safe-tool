@@ -932,6 +932,12 @@ test('the criteria card stays collapsed until opened, then loads, edits, and sav
     assert.equal(mounted.counter.urls.filter(u => u.endsWith('/criteria-write')).length, writesBefore + 1, 'saving posts to the write route')
     const writeBody = JSON.parse(mounted.counter.bodies.find(b => b.route === '/criteria-write')?.body ?? '{}')
     assert.equal(writeBody.content, '# 新标准\n\n仅允许只读命令。', 'the write carries the edited text')
+    // The save finished: the button leaves 保存中 and sits down (the editor
+    // matches the re-read stored content), instead of spinning forever.
+    const saveDone = [...details.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '保存' || (b.textContent ?? '').trim() === '保存中')
+    assert.ok(saveDone, 'the save button is still in the card')
+    assert.equal((saveDone?.textContent ?? '').trim(), '保存', 'a finished save leaves the 保存中 state')
+    assert.ok(saveDone?.disabled, 'with the editor matching the stored content the save button sits down')
   } finally {
     await mounted.unmount()
   }
