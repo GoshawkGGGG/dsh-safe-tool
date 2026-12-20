@@ -15,6 +15,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { Writable } from 'node:stream'
 import { requirePlatformPackages } from './preconditions.mjs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -218,14 +219,20 @@ export async function withRealStack(t, { home, answer, config } = {}) {
 
 /** Drive one registered bridge route's handler with synthetic req/res. */
 export async function dispatchBridge(route, body) {
+  // A real Writable: streaming handlers (the export route pipes a file) need
+  // the full stream contract, and writeJson's end(payload) lands here as an
+  // ordinary chunk — one reconstruction path serves both shapes.
   let done
   const finished = new Promise(resolve => { done = resolve })
-  const res = {
-    code: undefined,
-    payload: undefined,
-    writeHead(code) { this.code = code },
-    end(payload) { this.payload = payload; done() },
-  }
+  const chunks = []
+  const res = new Writable({
+    write(chunk, _encoding, callback) { chunks.push(Buffer.from(chunk)); callback() },
+    final(callback) { done(); callback() },
+  })
+  res.on('error', () => done())
+  res.code = undefined
+  res.headers = undefined
+  res.writeHead = (code, headers) => { res.code = code; res.headers = headers }
   const req = {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -236,5 +243,10 @@ export async function dispatchBridge(route, body) {
   }
   await route.handler(req, res)
   await finished
-  return JSON.parse(res.payload)
+  const text = Buffer.concat(chunks).toString('utf8')
+  try { return JSON.parse(text) } catch {
+    // Streaming routes answer with raw file bodies (JSONL and friends), which
+    // only sometimes parse; hand the caller the raw envelope instead.
+    return { code: res.code, headers: res.headers, body: text }
+  }
 }

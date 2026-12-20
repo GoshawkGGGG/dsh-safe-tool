@@ -94,6 +94,39 @@ export function ReviewView({
     loading: true, loadingOlder: false, records: [], hasMore: false, failed: false,
   })
   const [headActions, setHeadActions] = useState<HTMLElement | null>(null)
+  const [exporting, setExporting] = useState(false)
+
+  // Export streams the session's stored trail file straight from the host:
+  // the route pipes the file to the response, so neither side buffers the
+  // whole trail in memory.
+  const exportTrail = useCallback(async (): Promise<void> => {
+    if (trail.records.length === 0 || exporting) return
+    setExporting(true)
+    try {
+      const response = await fetch('/api/dsh-safe-tool-settings/reviews-export', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      })
+      if (!response.ok) throw new Error('export failed')
+      const data = await response.blob()
+      const url = URL.createObjectURL(data)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      // The host names the file after the session's encoded id; slicing the
+      // raw session id client-side produced names like "session-" because the
+      // id itself opens with that word.
+      const disposition = response.headers.get('content-disposition') ?? ''
+      const named = /filename="([^"]+)"/.exec(disposition)
+      anchor.download = named?.[1] ?? `dsh-safe-tool-review-${sessionId}.jsonl`
+      anchor.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      // Non-fatal: the trail stays as it is; the next click retries.
+    } finally {
+      setExporting(false)
+    }
+  }, [sessionId, trail.records.length, exporting])
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const [clearing, setClearing] = useState(false)
 
@@ -231,12 +264,21 @@ export function ReviewView({
                   : recordsKept ? t('t73') : t('t110')}
         </span>
         {tab === 'trail' ? (
-          <button
-            type="button"
-            className="dshst-btn dshst-discard"
-            disabled={clearing || trail.records.length === 0}
-            onClick={() => void clear()}
-          >{t('t75')}</button>
+          <div className="dshst-headActions">
+            <button
+              type="button"
+              className="dshst-btn dshst-discard"
+              disabled={exporting || trail.records.length === 0}
+              title={t('t128')}
+              onClick={() => void exportTrail()}
+            >{t('t127')}</button>
+            <button
+              type="button"
+              className="dshst-btn dshst-discard"
+              disabled={clearing || trail.records.length === 0}
+              onClick={() => void clear()}
+            >{t('t75')}</button>
+          </div>
         ) : (
           <span ref={setHeadActions} className="dshst-headActions" />
         )}

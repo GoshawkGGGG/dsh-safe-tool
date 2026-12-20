@@ -93,6 +93,28 @@ test('real cordis: the review record is written under the plugin directory and t
   assert.equal(listed.records[0].tool, 'bash')
 })
 
+test('real cordis: the export route streams the stored trail file verbatim', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dshst-real-'))
+  const stack = await withRealStack(t, { home, config: { deleteReviewRecords: false } })
+  t.after(() => stack.teardown())
+
+  // Two distinct reviews (different args dodge the verdict cache) so the
+  // stored file holds two JSONL lines — a single-line body would parse as
+  // JSON and could not prove the raw-stream path.
+  const agent = fakeAgent('sess-real-export', '/workspaces/demo')
+  await preExecute(stack.root, makeExec(agent, 'bash', { command: 'ls -la' }, 'call-exp-1'))
+  await preExecute(stack.root, makeExec(agent, 'write', { path: '/tmp/x', content: 'x' }, 'call-exp-2'))
+  assert.equal(recordsOf(home).length, 2)
+
+  const exported = await stack.bridge('/api/dsh-safe-tool-settings/reviews-export', { sessionId: 'sess-real-export' })
+  assert.equal(exported.code, 200, 'the export answers 200')
+  assert.match(exported.headers['content-disposition'], /filename="dsh-safe-tool-review-sess-real-export\.jsonl"/, 'the download name carries the full session id')
+  const lines = exported.body.split('\n').filter(line => line.trim().length > 0).map(line => JSON.parse(line))
+  assert.equal(lines.length, 2, 'the streamed body carries every stored record')
+  assert.equal(lines[0].sessionId, 'sess-real-export')
+  assert.equal(lines[1].tool, 'write')
+})
+
 test('real cordis: flipping the record switch clears the stored records', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dshst-real-'))
   const stack = await withRealStack(t, { home, config: { deleteReviewRecords: false } })
@@ -135,6 +157,7 @@ test('real cordis: the bridge routes are all registered', async (t) => {
     '/api/dsh-safe-tool-settings/reviews-list',
     '/api/dsh-safe-tool-settings/reviews-summary',
     '/api/dsh-safe-tool-settings/reviews-clear',
+    '/api/dsh-safe-tool-settings/reviews-export',
     '/api/dsh-safe-tool-settings/criteria-read',
     '/api/dsh-safe-tool-settings/criteria-write',
     '/api/dsh-safe-tool-settings/git-versions',

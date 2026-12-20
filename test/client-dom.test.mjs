@@ -157,6 +157,13 @@ function installFetchCounter() {
     if (u.endsWith('/criteria-read')) {
       return { json: async () => ({ ok: true, content: '# 审核标准\n\n保持最小权限。', default: '# 审核标准\n\n保持最小权限。', customized: false }) }
     }
+    if (u.endsWith('/reviews-export')) {
+      return {
+        ok: true,
+        headers: { get: (name) => (name === 'content-disposition' ? 'attachment; filename="dsh-safe-tool-review-sess-1.jsonl"' : null) },
+        blob: async () => new globalThis.window.Blob(['{"tool":"bash"}\n']),
+      }
+    }
     if (u.endsWith('/criteria-write') || u.endsWith('/criteria-reset') || u.endsWith('/reviews-clear')) {
       state.bodies.push({ route: u.slice(u.lastIndexOf('/')), body: init && typeof init.body === 'string' ? init.body : '{}' })
     }
@@ -631,6 +638,63 @@ test('the session settings tab carries the stats manager and the head save row',
     assert.equal(form.getSnapshot().value.enabled, false, 'the head save wrote the edit through the form')
   } finally {
     await mounted.unmount()
+  }
+})
+
+test('the trail head offers an export of the loaded records', async () => {
+  // 导出 downloads the session's stored trail file straight from the host
+  // route; with no records the button sits disabled.
+  const makeProps = (records) => ({
+    t: translateZh,
+    sessionId: 'sess-1',
+    form: makeConfigForm({ enabled: true }),
+    useReviewRevision: () => 0,
+    fetchRecords: async () => ({ records, hasMore: false }),
+    clearRecords: async () => {},
+    stats: { fetchStats: async () => ({}), fetchReviewSummary: async () => [] },
+  })
+  const record = {
+    id: 'r-9', time: Date.now(), sessionId: 'sess-1', tool: 'bash',
+    arguments: '{"command":"ls"}', approve: true, fallback: false,
+    reason: '安全', source: 'ai', durationMs: 9,
+  }
+  const mounted = await mount(200, 'conversation.view', makeProps([record]))
+  try {
+    const head = globalThis.document.querySelector('.dshst-viewHead')
+    const exportBtn = [...head.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '导出')
+    assert.ok(exportBtn, 'the export button renders in the trail head beside the clear button')
+    assert.ok(!exportBtn.disabled, 'records present → the export button is enabled')
+
+    const downloads = []
+    const originalClick = globalThis.window.HTMLAnchorElement.prototype.click
+    // The client resolves the bare `URL` global (Node's, not the jsdom
+    // window's), so the object-URL stub has to cover both.
+    const urlOriginal = { create: globalThis.URL.createObjectURL, revoke: globalThis.URL.revokeObjectURL }
+    globalThis.URL.createObjectURL = () => 'blob:stub'
+    globalThis.URL.revokeObjectURL = () => {}
+    globalThis.window.URL.createObjectURL = () => 'blob:stub'
+    globalThis.window.URL.revokeObjectURL = () => {}
+    globalThis.window.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download) }
+    exportBtn.dispatchEvent(new globalThis.window.MouseEvent('click', { bubbles: true }))
+    await settle(50)
+    globalThis.window.HTMLAnchorElement.prototype.click = originalClick
+    globalThis.URL.createObjectURL = urlOriginal.create
+    globalThis.URL.revokeObjectURL = urlOriginal.revoke
+    assert.equal(downloads.length, 1, 'clicking export downloads one file')
+    // The name comes from the host's content-disposition header — the raw
+    // session id, never a client-side slice of it.
+    assert.equal(downloads[0], 'dsh-safe-tool-review-sess-1.jsonl', 'the file carries the host-provided session name')
+  } finally {
+    await mounted.unmount()
+  }
+
+  const emptyMounted = await mount(200, 'conversation.view', makeProps([]))
+  try {
+    const head = globalThis.document.querySelector('.dshst-viewHead')
+    const exportBtn = [...head.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === '导出')
+    assert.ok(exportBtn && exportBtn.disabled, 'with no records the export button is disabled')
+  } finally {
+    await emptyMounted.unmount()
   }
 })
 

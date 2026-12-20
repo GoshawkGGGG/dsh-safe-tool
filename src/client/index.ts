@@ -188,7 +188,7 @@ const css = [
   '.dshst-summary{color:var(--dsw-alias-label-tertiary);font-size:13px}',
   '.dshst-view{display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;overflow:hidden;padding:8px 16px calc(var(--dsh-composer-height,152px) + 8px);box-sizing:border-box}',
   '.dshst-viewHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 2px}',
-  '.dshst-headActions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}',
+  '.dshst-headActions{display:flex;align-items:center;gap:8px;margin-left:auto;margin-right:18px;flex-wrap:wrap}',
   '.dshst-criteriaText{font-family:var(--dsw-alias-font-mono,monospace);min-height:270px;resize:vertical;white-space:pre-wrap;line-height:1.5;padding:8px 7px}',
   '.dshst-note{flex:1;font-size:12px;color:var(--dsw-alias-label-tertiary)}',
   '.dshst-noteDirty{color:var(--dsw-alias-state-error-primary)}',

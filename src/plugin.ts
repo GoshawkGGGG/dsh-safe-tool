@@ -24,13 +24,13 @@ import type { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 // Type-only augmentation import (erased): registers the `tools/pre-execute`
 // waterfall in the cordis Events map.
 import type {} from '@deepseek-ai/dsh-tools'
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { createReadStream, existsSync, readFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { needsReview, isAutoAllowed, hashArgs } from './filter.ts'
 import { startReviewer } from './reviewer.ts'
 import { ApprovalCache } from './cache.ts'
 import { bindStatsSettings, clearStats, recordStats, deleteStats, readAllStats, sessionsSchema, type StatsSettings } from './stats.ts'
-import { appendRecord, clearRecords, clipArguments, listRecordPage, pluginDataDir, summarizeRecords } from './records.ts'
+import { appendRecord, clearRecords, clipArguments, listRecordPage, pluginDataDir, sessionRecordsPath, summarizeRecords } from './records.ts'
 import { listGitVersions } from './git-versions.ts'
 import type { ApprovalConfig, ReviewDecision, ReviewRecord } from './types.ts'
 
@@ -329,6 +329,38 @@ export function apply(ctx: Context, config: ApprovalConfig): void {
           } catch (error) {
             writeJson(res, 200, { ok: false, code: 'internal', message: String(error) })
           }
+        },
+      },
+      {
+        kind: 'exact',
+        path: `${BRIDGE_PREFIX}/reviews-export`,
+        handler: async (req: { method: string }, res: { writeHead: (code: number, headers?: Record<string, string>) => void; write: (chunk: Buffer) => unknown; end: (body?: string) => void; destroy?: () => void }) => {
+          if (!guard(req, res)) return
+          const body = await readJsonBody(req as unknown as { headers: Record<string, string>; on: (event: string, handler: (chunk: Buffer) => void) => void })
+          const sessionId = readSessionId(body)
+          if (sessionId === undefined) {
+            writeJson(res, 400, { ok: false, code: 'bad-request', message: 'sessionId is required' })
+            return
+          }
+          const path = sessionRecordsPath(sessionId)
+          if (!existsSync(path)) {
+            writeJson(res, 200, { ok: false, code: 'not-found', message: 'this session has no review records' })
+            return
+          }
+          // Stream the stored file straight through — the trail is unbounded
+          // by default, so the handler must never buffer it whole. The
+          // encoded segment doubles as the download name: it is pure ASCII
+          // and cannot escape the header.
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-disposition': `attachment; filename="dsh-safe-tool-review-${basename(path, '.jsonl')}.jsonl"`,
+            'content-length': String(statSync(path).size),
+          })
+          const stream = createReadStream(path)
+          stream.on('error', () => { if (typeof res.destroy === 'function') res.destroy() })
+          // The bridge hands over the raw Node response; the narrowed shape
+          // above only names what this handler touches.
+          stream.pipe(res as unknown as import('node:stream').Writable)
         },
       },
       {
